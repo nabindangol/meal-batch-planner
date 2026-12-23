@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RAW_MEALS, RECIPE_SOURCES, SLOTS } from '../data.js';
 import {
-  MAX_OILY_FISH, MEALS, allergenStatus, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay, mealById,
-  mealText, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals, unsafeReasons,
+  MAX_OILY_FISH, MEALS, allergenStatus, allergensNow, batchProblem, datesEaten, daysSince, emptyPlan, fillPlan, foodHistory, isDay,
+  localDay, logMeal, mealById, mealText, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals,
+  unsafeReasons, weekDate,
 } from '../logic.js';
 
 const TODAY = '2026-12-23';
@@ -250,4 +251,96 @@ test('blank slots saved before gaps were filled get a meal once', () => {
   assert.equal(parsed.plan.tue.lunch, kept);
   parsed.plan.mon.lunch = null;
   assert.equal(parseState(parsed).plan.mon.lunch, null, 'cleared later, so it stays empty');
+});
+
+// ---------- Meal log ----------
+
+const entry = (date, slot, foods, went) => ({ date, slot, foods, went });
+
+test('weekDate gives dates in this Monday-to-Sunday week, never the future', () => {
+  assert.equal(weekDate('wed', '2026-12-23'), '2026-12-23');
+  assert.equal(weekDate('mon', '2026-12-23'), '2026-12-21');
+  assert.equal(weekDate('thu', '2026-12-23'), null);
+  assert.equal(weekDate('mon', '2026-12-21'), '2026-12-21');
+  assert.equal(weekDate('sun', '2026-12-21'), null);
+  assert.equal(weekDate('mon', '2026-12-27'), '2026-12-21');
+  assert.equal(weekDate('sun', '2026-12-27'), '2026-12-27');
+  assert.equal(weekDate('mon', '2027-01-01'), '2026-12-28'); // a Friday, across New Year
+});
+
+test('logging a meal replaces the same slot, and undo removes only that slot', () => {
+  const first = logMeal([], entry(TODAY, 'lunch', ['carrot'], 'no'));
+  const both = logMeal(first, entry(TODAY, 'dinner', ['peas'], 'loved'));
+  const changed = logMeal(both, entry(TODAY, 'lunch', ['carrot'], 'some'));
+  assert.deepEqual(changed, [entry(TODAY, 'dinner', ['peas'], 'loved'), entry(TODAY, 'lunch', ['carrot'], 'some')]);
+  assert.deepEqual(logMeal(changed, entry(TODAY, 'lunch', ['carrot'], null)), [entry(TODAY, 'dinner', ['peas'], 'loved')]);
+  assert.equal(first.length, 1, 'the original log is not changed');
+});
+
+test('food history counts refusals as offered but not eaten, in date order', () => {
+  const log = [
+    entry('2026-12-22', 'dinner', ['carrot', 'peas'], 'no'),
+    entry('2026-12-20', 'breakfast', ['carrot'], 'loved'), // logged late
+    entry('2026-12-22', 'breakfast', ['carrot'], 'some'),
+  ];
+  const history = foodHistory({ log, triedBefore: ['mango', 'peas'] });
+  assert.deepEqual(history.get('carrot'), { offered: 3, loved: 1, some: 1, no: 1, last: '2026-12-22', lastWent: 'no', eaten: true });
+  assert.equal(foodHistory({ log, triedBefore: [] }).get('peas').eaten, false);
+  assert.equal(history.get('peas').eaten, true);
+  assert.equal(history.get('mango').offered, 0);
+  assert.equal(history.get('mango').eaten, true);
+  assert.equal(history.has('apple'), false);
+});
+
+test('eating a logged meal moves the allergen date on, and refusing it does not', () => {
+  const saved = allergens({ egg: { status: 'cleared', lastGiven: '2026-12-10' } });
+  assert.equal(allergenStatus(saved.egg, TODAY).kind, 'due');
+  const eaten = allergensNow({ allergens: saved, log: [entry('2026-12-22', 'lunch', ['egg'], 'some')] });
+  assert.deepEqual(allergenStatus(eaten.egg, TODAY), { kind: 'ok', days: 1 });
+  const refused = allergensNow({ allergens: saved, log: [entry('2026-12-22', 'lunch', ['egg'], 'no')] });
+  assert.equal(refused.egg.lastGiven, '2026-12-10');
+  assert.equal(saved.egg.lastGiven, '2026-12-10', 'saved data is not changed, so undo works');
+});
+
+test('the log never moves a later date back or changes a status', () => {
+  const saved = allergens({ egg: { status: 'cleared', lastGiven: TODAY }, milk: { status: 'avoid', lastGiven: null } });
+  const log = [entry('2026-12-20', 'lunch', ['egg'], 'loved'), entry('2026-12-21', 'lunch', ['yoghurt'], 'loved'), entry('2026-12-22', 'lunch', ['cod'], 'loved')];
+  const now = allergensNow({ allergens: saved, log });
+  assert.equal(now.egg.lastGiven, TODAY);
+  for (const { id } of ALLERGENS) assert.equal(now[id].status, saved[id].status, id);
+});
+
+test('a food with two allergens updates both', () => {
+  const log = [entry('2026-12-22', 'breakfast', ['litoMix', 'mango'], 'loved'), entry('2026-12-20', 'breakfast', ['oats'], 'some')];
+  const now = allergensNow({ allergens: allCleared(null), log });
+  assert.equal(now.soya.lastGiven, '2026-12-22');
+  assert.equal(now.gluten.lastGiven, '2026-12-22');
+  assert.equal(now.egg.lastGiven, null);
+  assert.deepEqual(datesEaten(log, 'gluten'), ['2026-12-20', '2026-12-22']);
+});
+
+test('data from before the meal log still loads, with nothing else changed', () => {
+  const { log, triedBefore, ...old } = newState();
+  old.allergens.egg = { status: 'avoid', lastGiven: null };
+  old.stash = [{ id: 1, name: 'Carrot', count: 4, date: TODAY }];
+  old.fridge = ['carrot'];
+  const loaded = parseState(JSON.parse(JSON.stringify(old)));
+  assert.deepEqual(loaded, { ...old, log: [], triedBefore: [] });
+});
+
+test('the meal log survives a round trip; unknown foods are dropped and damage is rejected', () => {
+  const state = { ...newState(), log: [entry(TODAY, 'lunch', ['carrot', 'egg'], 'loved')], triedBefore: ['mango'] };
+  assert.deepEqual(parseState(JSON.parse(JSON.stringify(state))), state);
+
+  const removed = { ...state, log: [entry(TODAY, 'lunch', ['carrot', 'gone'], 'some'), entry(TODAY, 'dinner', ['gone'], 'some')], triedBefore: ['gone', 'mango'] };
+  assert.deepEqual(parseState(removed).log, [entry(TODAY, 'lunch', ['carrot'], 'some')]);
+  assert.deepEqual(parseState(removed).triedBefore, ['mango']);
+
+  for (const damage of [
+    { log: 'lots' }, { log: [null] }, { triedBefore: {} },
+    { log: [entry('2026-02-30', 'lunch', ['carrot'], 'some')] },
+    { log: [entry(TODAY, 'supper', ['carrot'], 'some')] },
+    { log: [entry(TODAY, 'lunch', ['carrot'], 'hated')] },
+    { log: [entry(TODAY, 'lunch', 'carrot', 'some')] },
+  ]) assert.throws(() => parseState({ ...state, ...damage }), /backup|damaged/, JSON.stringify(damage));
 });

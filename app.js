@@ -1,7 +1,8 @@
 import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RECIPE_SOURCES, SLOTS } from './data.js';
 import {
-  MAX_OILY_FISH, MEALS, REPEAT_DAYS, allergenStatus, allergensWith, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay,
-  mealById, mealCount, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals,
+  MAX_OILY_FISH, MEALS, REPEAT_DAYS, WENT, allergenStatus, allergensNow, allergensWith, batchProblem, datesEaten, daysSince, emptyPlan,
+  fillPlan, foodAllergens, foodHistory, isDay, localDay, logMeal, mealById, mealCount, newState, parseState, plannedMeals, shoppingList,
+  shoppingMarkdown, suggestMeals, weekDate,
 } from './logic.js';
 
 // Prefixed because every site under the same github.io address shares localStorage.
@@ -11,11 +12,14 @@ const HINT = 'meal-batch-planner:install-hint-closed';
 const $ = (id) => document.getElementById(id);
 const main = $('main');
 const dialog = $('dialog');
+const WENT_NAMES = { loved: 'Loved it', some: 'Ate some', no: 'Not keen' };
 const TEXTURE = { mash: 'Mash', finger: 'Finger food', both: 'Mash and finger food' };
 const allergenName = (id) => ALLERGENS.find((a) => a.id === id).name;
 const lowerFirst = (text) => text.replace(/^./, (c) => c.toLowerCase());
 const list = (items) => new Intl.ListFormat('en-GB').format(items);
 const listNames = (ids) => list(ids.map((id) => lowerFirst(allergenName(id))));
+const shortFood = (id) => INGREDIENTS[id].name.split(/[,(]/)[0].trim();
+const listFoods = (ids) => list(ids.map((id) => lowerFirst(shortFood(id))));
 const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
 const niceDate = (day) => new Date(`${day}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const daysAgo = (n) => (n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`);
@@ -93,19 +97,43 @@ function cube(ingredientIds) {
   return h('span', { className: `cube n${parts.length}`, 'aria-hidden': 'true' }, parts.map((id) => h('i', { color: INGREDIENTS[id].color })));
 }
 
-function mealTags(meal) {
+function allergenTags(meal) {
   const avoid = allergensWith(meal, state.allergens, 'avoid');
   const fresh = allergensWith(meal, state.allergens, 'new');
   const cleared = allergensWith(meal, state.allergens, 'cleared');
+  return [
+    cleared.length > 0 && h('span', { className: 'tag' }, `Contains ${listNames(cleared)}`),
+    fresh.length > 0 && h('span', { className: 'tag fresh' }, `Not introduced yet: ${listNames(fresh)}`),
+    avoid.length > 0 && h('span', { className: 'tag avoid' }, `Avoid: ${listNames(avoid)}`),
+  ];
+}
+
+function mealTags(meal) {
   return h('span', { className: 'tags' },
     h('span', { className: 'tag' }, TEXTURE[meal.texture]),
     meal.iron && h('span', { className: 'tag iron' }, 'Iron-rich'),
     meal.goodFor.length > 0 && h('span', { className: 'tag good' }, `Good for ${list(meal.goodFor)}`),
     meal.water.length > 0 && h('span', { className: 'tag water' }, 'Extra sips of water'),
-    cleared.length > 0 && h('span', { className: 'tag' }, `Contains ${listNames(cleared)}`),
-    fresh.length > 0 && h('span', { className: 'tag fresh' }, `Not introduced yet: ${listNames(fresh)}`),
-    avoid.length > 0 && h('span', { className: 'tag avoid' }, `Avoid: ${listNames(avoid)}`));
+    allergenTags(meal));
 }
+
+function mealButtons(meals, onPick) {
+  return h('ul', { className: 'meal-list' }, meals.map((meal) =>
+    h('li', null, h('button', { className: 'meal', onclick: () => onPick(meal) },
+      cube(meal.uses), h('span', { className: 'meal-text' }, h('span', { className: 'meal-name' }, meal.name), mealTags(meal))))));
+}
+
+/** Tick boxes for every food, by aisle. `onTick` gets the food's id and whether it's ticked. */
+function foodTicks(ticked, key, onTick) {
+  return AISLES.map((aisle) => h('fieldset', { className: 'aisle' },
+    h('legend', null, aisle),
+    h('div', { className: 'ticks' }, Object.entries(INGREDIENTS).filter(([, item]) => item.aisle === aisle).map(([id, item]) =>
+      h('label', { className: 'tick', color: item.color },
+        h('input', { type: 'checkbox', checked: ticked.includes(id), 'data-key': `${key}-${id}`, onchange: (e) => onTick(id, e.target.checked) }),
+        h('span', null, item.name))))));
+}
+
+const withTick = (ids, id, on) => (on ? [...ids, id] : ids.filter((other) => other !== id));
 
 function openDialog(title, ...body) {
   $('dialog-title').textContent = title;
@@ -124,12 +152,11 @@ const WATER_WHY = { fibre: 'high in fibre', dry: 'thick or dry' };
 /** Names the foods behind each label. Nothing is shown for a meal with no sourced benefit. */
 function benefitDetails(meal) {
   if (!meal.benefits.length) return [];
-  const foods = (ids) => list(ids.map((id) => lowerFirst(INGREDIENTS[id].name.split(/[,(]/)[0].trim())));
   return [
     h('h3', null, 'Why it’s good for your baby'),
     h('ul', { className: 'benefits' }, meal.benefits.map(({ nutrient, from }) => {
       const { name, goodFor, does } = NUTRIENTS[nutrient];
-      return h('li', null, h('strong', null, goodFor ? `Good for ${goodFor}. ` : 'Iron-rich. '), `${name} from ${foods(from)} ${does}.`);
+      return h('li', null, h('strong', null, goodFor ? `Good for ${goodFor}. ` : 'Iron-rich. '), `${name} from ${listFoods(from)} ${does}.`);
     })),
     h('p', { className: 'note' }, 'Variety across the week matters more than any one meal. Sources: ',
       link('https://www.nhs.uk/conditions/vitamins-and-minerals/', 'NHS vitamins and minerals'), ', ',
@@ -156,10 +183,155 @@ function mealDetails(meal) {
   ];
 }
 
+// ---------- Meal log ----------
+
+const triedCount = (history) => [...history.values()].filter((food) => food.eaten).length;
+const triedText = (history) => `${triedCount(history)} of ${Object.keys(INGREDIENTS).length} foods tried`;
+const loggedAt = (date, slot) => state.log.find((entry) => entry.date === date && entry.slot === slot.id) ?? null;
+/** How this meal went. Null if the slot isn't logged, or was logged with a different meal. */
+function howItWent(date, slot, meal) {
+  const entry = loggedAt(date, slot);
+  return entry && entry.foods.join() === meal.uses.join() ? entry.went : null;
+}
+
+function saveWent(date, slot, meal, went) {
+  const before = foodHistory(state);
+  const log = logMeal(state.log, { date, slot: slot.id, foods: meal.uses, went });
+  const firsts = went && went !== 'no' ? meal.uses.filter((id) => !before.get(id)?.eaten) : [];
+  let message = `${slot.name} logged`;
+  if (!went) message = `${slot.name} log removed`;
+  else if (went === 'no') message = 'Logged. It may take 10 tries or more to get used to a new food.';
+  else if (firsts.length) message = `First taste of ${firsts.length > 3 ? `${firsts.length} foods` : listFoods(firsts)}. ${triedText(foodHistory({ ...state, log }))}.`;
+  dialog.close();
+  update((s) => { s.log = log; }, message);
+}
+
+/** Runs after the link has drawn the Allergens screen, so the guide is already open on arrival. */
+function openReactionGuide() {
+  window.addEventListener('hashchange', () => { main.querySelector('.guide').open = true; }, { once: true });
+}
+
+/** One tap logs a meal. Tapping the same answer again undoes it. */
+function logChoice(date, slot, meal) {
+  const entry = loggedAt(date, slot);
+  const current = howItWent(date, slot, meal);
+  const uncleared = current && current !== 'no' ? meal.allergens.filter((id) => state.allergens[id].status !== 'cleared') : [];
+  return [
+    h('div', { className: 'choice', role: 'group', 'aria-label': `How ${slot.name.toLowerCase()} went` }, WENT.map((went) =>
+      h('button', {
+        'aria-pressed': String(went === current), 'data-key': `${went}-${slot.id}`,
+        onclick: () => saveWent(date, slot, meal, went === current ? null : went),
+      }, WENT_NAMES[went]))),
+    entry && !current && h('p', { className: 'note' }, `Already logged for this ${slot.name.toLowerCase()}: ${listFoods(entry.foods)} (${WENT_NAMES[entry.went].toLowerCase()}). Logging this meal replaces that.`),
+    uncleared.length > 0 && h('p', { className: 'note' }, `Contains ${listNames(uncleared)}, which you haven’t marked as cleared. `, h('a', { href: '#allergens', onclick: openReactionGuide }, 'How to spot a reaction')),
+  ];
+}
+
+function todayCard() {
+  const today = localDay();
+  const day = DAYS.find((d) => d.id === todayId());
+  return h('section', { className: 'today-card', 'aria-labelledby': 'today-title' },
+    h('div', { className: 'screen-head' },
+      h('h2', { id: 'today-title' }, 'Today'),
+      h('a', { className: 'tried-link', href: '#foods', 'data-key': 'foods' }, triedText(foodHistory(state)))),
+    SLOTS.map((slot) => {
+      const meal = mealById(state.plan[day.id][slot.id]);
+      return h('div', { className: 'today-meal' },
+        h('button', { className: 'well', 'data-key': `today-${slot.id}`, onclick: () => (meal ? openMeal(day, slot, meal) : openPicker(day, slot)) },
+          meal && cube(meal.uses),
+          h('span', { className: 'meal-text' },
+            h('span', { className: 'slot' }, slot.name),
+            h('span', { className: 'meal-name' }, meal ? meal.name : 'Add a meal'),
+            meal && h('span', { className: 'tags' }, allergenTags(meal)))),
+        meal && logChoice(today, slot, meal));
+    }),
+    h('p', { className: 'note' }, 'Tap how each meal went, or tap again to undo. Skipped meals don’t need logging.'));
+}
+
+// ---------- Foods tried ----------
+
+function openTriedBefore() {
+  // Each tick redraws the screen behind, so put the focus back by hand on closing.
+  dialog.addEventListener('close', () => main.querySelector('[data-key="tried-before"]')?.focus({ preventScroll: true }), { once: true });
+  openDialog('Foods tried before',
+    h('p', { className: 'note' }, 'Tick what your baby ate before you started logging meals. This doesn’t change any allergen dates.'),
+    foodTicks(state.triedBefore, 'before', (id, on) => update((s) => { s.triedBefore = withTick(s.triedBefore, id, on); })));
+}
+
+const foodAllergensWith = (id, status) => foodAllergens(id).filter((a) => state.allergens[a].status === status);
+const isAvoided = (id) => foodAllergensWith(id, 'avoid').length > 0;
+const times = (n) => (n === 1 ? 'once' : `${n} times`);
+
+function openFood(id) {
+  const { name, prep } = INGREDIENTS[id];
+  const food = foodHistory(state).get(id);
+  const avoided = isAvoided(id);
+  const fresh = foodAllergensWith(id, 'new');
+  const meals = MEALS.filter((meal) => meal.uses.includes(id) && !allergensWith(meal, state.allergens, 'avoid').length);
+
+  let tried = 'Not tried yet.';
+  if (food?.offered) {
+    const when = daysAgo(daysSince(food.last, localDay()));
+    const results = WENT.filter((went) => food[went]).map((went) => `${WENT_NAMES[went].toLowerCase()} ${food[went]}`);
+    tried = food.offered === 1
+      ? `Offered once, ${when}. ${WENT_NAMES[food.lastWent]}.`
+      : `Offered ${food.offered} times, last ${when} (${results.join(', ')}).`;
+  } else if (food) tried = 'Tried before you started logging.';
+
+  openDialog(name,
+    h('p', null, tried),
+    avoided && h('p', { className: 'tags' }, h('span', { className: 'tag avoid' }, `Avoid: ${listNames(foodAllergensWith(id, 'avoid'))}`)),
+    !avoided && food?.lastWent === 'no' && h('p', { className: 'note' }, 'It may take 10 tries or more to get used to a new food, so offer it again another day. Never force it. Source: ',
+      link('https://www.nhs.uk/best-start-in-life/baby/weaning/how-to-start-weaning-your-baby/', 'NHS how to start weaning'), '.'),
+    !avoided && fresh.length > 0 && h('p', { className: 'note' }, `Contains ${listNames(fresh)}, which you haven’t marked as cleared. Try one new allergen at a time, in a very small amount, when your baby is well.`),
+    h('h3', null, 'Safe prep'),
+    h('p', null, prep),
+    meals.length > 0 && h('h3', null, 'Add a meal with this to your week'),
+    meals.length > 0 && mealButtons(meals, openAddToWeek));
+}
+
+function foodsScreen() {
+  const history = foodHistory(state);
+  const again = [...history].filter(([id, food]) => food.lastWent === 'no' && !isAvoided(id)).sort((a, b) => a[1].last.localeCompare(b[1].last));
+  const status = (id, food) => {
+    if (isAvoided(id)) return 'Avoid';
+    if (!food) return 'Not tried yet';
+    if (food.loved + food.some) return `Eaten ${times(food.loved + food.some)}`;
+    return food.eaten ? 'Tried before' : `Offered ${times(food.offered)}`;
+  };
+  const foodButton = (id, area) => {
+    const food = history.get(id);
+    return h('li', null, h('button', {
+      className: `food${food?.eaten ? ' full' : food ? ' offered' : ''}`, color: INGREDIENTS[id].color, 'data-key': `${area}-${id}`, onclick: () => openFood(id),
+    }, h('i', { 'aria-hidden': 'true' }), h('span', null, shortFood(id)), h('span', { className: 'food-status' }, status(id, food))));
+  };
+
+  return [
+    h('div', { className: 'screen-head' },
+      h('h2', null, 'Foods tried'),
+      h('p', { className: 'total' }, `${triedCount(history)} of ${Object.keys(INGREDIENTS).length}`)),
+    h('p', { className: 'note' }, 'A cube fills with colour once your baby has eaten that food in a logged meal. An outline means it’s been offered but not eaten yet. There’s no rush to fill the tray.'),
+    h('div', { className: 'actions' },
+      h('button', { className: 'primary', 'data-key': 'tried-before', onclick: openTriedBefore }, 'Add foods tried before'),
+      h('button', { onclick: () => { location.hash = '#week'; } }, 'Back to week')),
+    again.length > 0 && h('section', null,
+      h('h3', null, 'Worth offering again'),
+      h('p', { className: 'note' }, 'Your baby wasn’t keen last time. The NHS says it may take 10 tries or more to get used to a new food.'),
+      h('ul', { className: 'food-tray' }, again.map(([id]) => foodButton(id, 'again')))),
+    AISLES.map((aisle) => h('section', null,
+      h('h3', null, aisle),
+      h('ul', { className: 'food-tray' }, Object.keys(INGREDIENTS).filter((id) => INGREDIENTS[id].aisle === aisle).map((id) => foodButton(id, 'food'))))),
+  ];
+}
+
 // ---------- Week ----------
 
 function openMeal(day, slot, meal) {
-  openDialog(meal.name, mealDetails(meal),
+  const date = weekDate(day.id, localDay());
+  openDialog(meal.name,
+    date && h('h3', null, `How did ${day.name}’s ${slot.name.toLowerCase()} go?`),
+    date && logChoice(date, slot, meal),
+    mealDetails(meal),
     h('div', { className: 'actions' },
       h('button', { className: 'primary', onclick: () => openPicker(day, slot) }, 'Swap meal'),
       h('button', { onclick: () => setMeal(day.id, slot.id, null, `${day.name} ${slot.name.toLowerCase()} cleared`) }, 'Clear this meal')));
@@ -169,9 +341,7 @@ function openPicker(day, slot) {
   const current = state.plan[day.id][slot.id];
   const options = MEALS.filter((m) => m.slots.includes(slot.id) && m.id !== current && !allergensWith(m, state.allergens, 'avoid').length);
   const isFresh = (m) => allergensWith(m, state.allergens, 'new').length > 0;
-  const mealList = (meals) => h('ul', { className: 'meal-list' }, meals.map((meal) =>
-    h('li', null, h('button', { className: 'meal', onclick: () => setMeal(day.id, slot.id, meal.id, `${meal.name} added to ${day.name}`) },
-      cube(meal.uses), h('span', { className: 'meal-text' }, h('span', { className: 'meal-name' }, meal.name), mealTags(meal))))));
+  const mealList = (meals) => mealButtons(meals, (meal) => setMeal(day.id, slot.id, meal.id, `${meal.name} added to ${day.name}`));
   const known = options.filter((m) => !isFresh(m));
   const fresh = options.filter(isFresh);
   openDialog(`${day.name} ${slot.name.toLowerCase()}`,
@@ -204,12 +374,13 @@ function weekScreen() {
   const oily = planned.filter((p) => p.meal.oily).length;
   return [
     installHint(),
+    todayCard(),
     h('div', { className: 'screen-head' },
       h('h2', null, 'This week'),
       h('div', { className: 'actions' },
         h('button', {
           className: 'primary', 'data-key': 'fill', disabled: filled === 21,
-          onclick: () => update((s) => { s.plan = fillPlan(s.plan, s.allergens, localDay()); }, 'Empty slots filled'),
+          onclick: () => update((s) => { s.plan = fillPlan(s.plan, allergensNow(s), localDay()); }, 'Empty slots filled'),
         }, 'Fill empty slots'),
         h('button', {
           'data-key': 'clear', disabled: filled === 0,
@@ -234,9 +405,11 @@ function weekScreen() {
             return h('button', { className: 'well empty', 'data-key': key, onclick: () => openPicker(day, slot) },
               h('span', { className: 'slot' }, slot.name), h('span', { className: 'meal-name' }, 'Add a meal'));
           }
+          const date = weekDate(day.id, localDay());
+          const went = date && howItWent(date, slot, meal);
           return h('button', { className: 'well', 'data-key': key, onclick: () => openMeal(day, slot, meal) },
             cube(meal.uses),
-            h('span', { className: 'meal-text' }, h('span', { className: 'slot' }, slot.name), h('span', { className: 'meal-name' }, meal.name), mealTags(meal)));
+            h('span', { className: 'meal-text' }, h('span', { className: 'slot' }, went ? `${slot.name}: ${WENT_NAMES[went].toLowerCase()}` : slot.name), h('span', { className: 'meal-name' }, meal.name), mealTags(meal)));
         })))),
   ];
 }
@@ -283,14 +456,7 @@ function fridgeScreen() {
       h('button', { className: 'today', 'data-key': 'ideas', onclick: () => smoothScroll($('ideas')) },
         suggestions.length ? `See ${suggestions.length} meal ${suggestions.length === 1 ? 'idea' : 'ideas'} and safe shapes` : 'See safe shapes')),
     h('div', { className: 'split' },
-      h('div', null, AISLES.map((aisle) => h('fieldset', { className: 'aisle' },
-        h('legend', null, aisle),
-        h('div', { className: 'ticks' }, Object.entries(INGREDIENTS).filter(([, item]) => item.aisle === aisle).map(([id, item]) =>
-          h('label', { className: 'tick', color: item.color },
-            h('input', {
-              type: 'checkbox', checked: state.fridge.includes(id), 'data-key': `have-${id}`,
-              onchange: (e) => update((s) => { s.fridge = e.target.checked ? [...s.fridge, id] : s.fridge.filter((f) => f !== id); }),
-            }), h('span', null, item.name))))))),
+      h('div', null, foodTicks(state.fridge, 'have', (id, on) => update((s) => { s.fridge = withTick(s.fridge, id, on); }))),
       h('div', { id: 'ideas' },
         state.fridge.length > 0 && h('section', null,
           h('h3', null, 'Safe shape for what you’ve ticked'),
@@ -317,8 +483,9 @@ function fridgeScreen() {
 
 function allergenCard({ id, name, note }) {
   const today = localDay();
-  const entry = state.allergens[id];
+  const entry = allergensNow(state)[id];
   const status = allergenStatus(entry, today);
+  const eaten = datesEaten(state.log, id);
   const planned = plannedMeals(state.plan).filter((p) => p.meal.allergens.includes(id));
   const setStatus = (value, label) => update((s) => { s.allergens[id].status = value; }, `${name}: ${label.toLowerCase()}`);
   const meals = MEALS.filter((m) => m.allergens.includes(id));
@@ -326,6 +493,8 @@ function allergenCard({ id, name, note }) {
   let message = null;
   if (status.kind === 'due') message = status.days === null ? 'Add the date you last gave it' : `Due a repeat. Last given ${daysAgo(status.days)}`;
   if (status.kind === 'ok') message = `Last given ${daysAgo(status.days)}. Due again in ${REPEAT_DAYS - status.days} ${REPEAT_DAYS - status.days === 1 ? 'day' : 'days'}`;
+
+  if (status.kind === 'new' && eaten.length) message = `Eaten ${times(eaten.length)}, last ${daysAgo(daysSince(eaten.at(-1), today))}. Mark it as cleared once you’re sure there was no reaction.`;
 
   return h('li', { className: `allergen ${status.kind}` },
     h('h4', null, name),
@@ -340,8 +509,10 @@ function allergenCard({ id, name, note }) {
         type: 'date', max: today, value: entry.lastGiven ?? '', 'data-key': `date-${id}`,
         onchange: (e) => {
           const { value } = e.target;
-          if (isDay(value) && value <= today) update((s) => { s.allergens[id].lastGiven = value; });
-          else if (value) { toast('Pick today or an earlier date.'); render(); }
+          if (isDay(value) && value <= today) {
+            const logged = eaten.at(-1) > value && `Your meal log shows ${lowerFirst(name)} on ${niceDate(eaten.at(-1))}, so that date is used.`;
+            update((s) => { s.allergens[id].lastGiven = value; }, logged);
+          } else if (value) { toast('Pick today or an earlier date.'); render(); }
         },
       }))),
     entry.status !== 'new' && h('p', { className: 'note' }, planned.length
@@ -363,11 +534,12 @@ function allergenCard({ id, name, note }) {
 
 function allergensScreen() {
   const today = localDay();
-  const byKind = (kind) => ALLERGENS.filter((a) => allergenStatus(state.allergens[a.id], today).kind === kind);
+  const current = allergensNow(state);
+  const byKind = (kind) => ALLERGENS.filter((a) => allergenStatus(current[a.id], today).kind === kind);
   const sections = [['Due a repeat', 'due'], ['Cleared', 'ok'], ['Not introduced yet', 'new'], ['Avoid', 'avoid']];
   return [
     h('div', { className: 'screen-head' }, h('h2', null, 'Allergen maintenance')),
-    h('p', { className: 'note' }, 'Mark an allergen as cleared once your baby has eaten it without a reaction. The NHS says to keep offering it as part of the usual diet. UK allergy specialists (BSACI and the British Dietetic Association) suggest at least once a week, which is what this tracks.'),
+    h('p', { className: 'note' }, 'Mark an allergen as cleared once your baby has eaten it without a reaction. The NHS says to keep offering it as part of the usual diet. UK allergy specialists (BSACI and the British Dietetic Association) suggest at least once a week, which is what this tracks. Meals you log on the Week screen update these dates for you.'),
     h('details', { className: 'guide' },
       h('summary', null, 'Trying a new food, and spotting a reaction'),
       h('ul', null,
@@ -551,7 +723,8 @@ function openBackup() {
 
 // ---------- Rendering and startup ----------
 
-const SCREENS = { week: weekScreen, fridge: fridgeScreen, allergens: allergensScreen, freezer: freezerScreen, shopping: shoppingScreen };
+// Foods has no tab: it opens from the Today card.
+const SCREENS = { week: weekScreen, foods: foodsScreen, fridge: fridgeScreen, allergens: allergensScreen, freezer: freezerScreen, shopping: shoppingScreen };
 const screenId = () => (Object.hasOwn(SCREENS, location.hash.slice(1)) ? location.hash.slice(1) : 'week');
 
 function render() {
@@ -561,7 +734,7 @@ function render() {
   main.replaceChildren(...SCREENS[screen]().flat(Infinity).filter(Boolean));
   if (focused) main.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 
-  const due = ALLERGENS.filter((a) => allergenStatus(state.allergens[a.id], localDay()).kind === 'due').length;
+  const due = Object.values(allergensNow(state)).filter((entry) => allergenStatus(entry, localDay()).kind === 'due').length;
   for (const tab of document.querySelectorAll('.tabs a')) {
     const id = tab.hash.slice(1);
     if (id === screen) tab.setAttribute('aria-current', 'page');

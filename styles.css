@@ -193,6 +193,24 @@ main > section { display: grid; gap: 10px; margin-top: 10px; }
 .meal-text { display: grid; gap: 4px; min-width: 0; align-content: start; }
 .meal-name { color: var(--ink); font-size: 1.05rem; font-weight: 600; line-height: 1.2; }
 
+/* ---------- Today and the meal log ---------- */
+
+.today-card { gap: 8px; margin: 0; padding: 10px; border-radius: 26px; background: var(--tray); }
+.today-card .screen-head { padding: 4px 8px 2px; }
+.today-card .note { padding: 0 8px 2px; color: var(--ink); }
+.tried-link { padding: 8px 0; font-family: var(--display); font-weight: 600; }
+.today-meal { display: grid; gap: 4px; padding: 6px; border-radius: 18px; background: var(--ice); }
+.today-meal .well { min-height: 58px; padding: 6px; border-radius: 12px; }
+
+/* ---------- Foods tried ---------- */
+
+.food-tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; padding: 10px; border-radius: 26px; background: var(--tray); }
+.food { display: grid; justify-items: center; align-content: start; gap: 3px; width: 100%; height: 100%; padding: 8px 2px; background: none; color: var(--ink); font-size: 0.95rem; line-height: 1.15; overflow-wrap: anywhere; }
+.food i { width: 54px; aspect-ratio: 1; margin-bottom: 3px; border-radius: 24%; background: var(--tray-deep); box-shadow: inset 0 2px 4px rgb(23 48 60 / 0.25); }
+.food.offered i { border: 5px solid var(--c); }
+.food.full i { background: var(--c); box-shadow: inset 0 -3px 0 rgb(23 48 60 / 0.14), inset 0 3px 0 rgb(255 255 255 / 0.35); }
+.food-status { font: 400 0.8rem/1.2 system-ui, sans-serif; }
+
 /* ---------- Week ---------- */
 
 .jump { position: sticky; top: 0; z-index: 1; display: flex; gap: 4px; margin-inline: -4px; padding: 6px 4px; background: var(--frost); }
@@ -268,6 +286,9 @@ main > section { display: grid; gap: 10px; margin-top: 10px; }
 .choice input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .choice span { display: grid; place-items: center; min-height: 42px; padding: 4px 8px; border-radius: 10px; font-size: 0.95rem; text-align: center; line-height: 1.15; }
 .choice :checked + span { background: var(--blueberry); color: #fff; font-weight: 600; }
+.choice button { flex: 1 1 0; min-height: 42px; padding: 4px 8px; border-radius: 10px; background: none; color: var(--ink); font: 400 0.95rem/1.15 system-ui, sans-serif; }
+.choice button[aria-pressed='true'] { background: var(--blueberry); color: #fff; font-weight: 600; }
+dialog .choice { background: var(--ice); }
 .choice :focus-visible + span { outline: 3px solid var(--blueberry); outline-offset: 2px; }
 
 .meals-with summary { min-height: 32px; padding: 4px 0; color: var(--blueberry); font-weight: 600; cursor: pointer; }
@@ -343,6 +364,9 @@ dialog::backdrop { background: rgb(23 48 60 / 0.55); }
   .day + .day { margin-top: 0; }
   .day h3 { flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; padding: 0 4px; }
   .split { grid-template-columns: 1fr 1fr; }
+  .today-card { grid-template-columns: repeat(3, 1fr); }
+  .today-card .screen-head, .today-card > .note { grid-column: 1 / -1; }
+  .today-meal { align-content: space-between; }
 }
 
 @media (prefers-reduced-motion: reduce) {

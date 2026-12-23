@@ -37,7 +37,8 @@ export function unsafeReasons(text) {
 
 export const mealText = (meal) => [meal.name, meal.method, ...meal.uses.map((id) => INGREDIENTS[id].name)].join('. ');
 
-const contains = (meal, allergen) => meal.uses.some((id) => [].concat(INGREDIENTS[id].allergen ?? []).includes(allergen));
+export const foodAllergens = (id) => [].concat(INGREDIENTS[id].allergen ?? []);
+const contains = (foods, allergen) => foods.some((id) => foodAllergens(id).includes(allergen));
 
 /** Why to offer extra sips of water: 'fibre' and/or 'dry'. Empty for soft, wet meals. */
 function extraWater(meal) {
@@ -62,7 +63,7 @@ export const MEALS = RAW_MEALS.filter((meal) => unsafeReasons(mealText(meal)).le
   water: extraWater(meal),
   benefits: benefits(meal),
   goodFor: [...new Set(benefits(meal).map((b) => NUTRIENTS[b.nutrient].goodFor).filter(Boolean))],
-  allergens: ALLERGENS.map((a) => a.id).filter((a) => contains(meal, a)),
+  allergens: ALLERGENS.map((a) => a.id).filter((a) => contains(meal.uses, a)),
 }));
 
 const MEALS_BY_ID = new Map(MEALS.map((meal) => [meal.id, meal]));
@@ -80,12 +81,21 @@ function dayNumber(day) {
   return Date.UTC(y, m - 1, d) / 86400000;
 }
 
+const dayFrom = (number) => new Date(number * 86400000).toISOString().slice(0, 10);
+
 export function isDay(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  return new Date(dayNumber(value) * 86400000).toISOString().slice(0, 10) === value;
+  return dayFrom(dayNumber(value)) === value;
 }
 
 export const daysSince = (day, today) => Math.max(0, dayNumber(today) - dayNumber(day));
+
+/** A weekday's date in this Monday-to-Sunday week, or null if it hasn't come yet. */
+export function weekDate(dayId, today) {
+  const number = dayNumber(today);
+  const back = ((number + 3) % 7) - DAYS.findIndex((d) => d.id === dayId); // day 0 was a Thursday
+  return back < 0 ? null : dayFrom(number - back);
+}
 
 // ---------- State ----------
 
@@ -95,9 +105,10 @@ export function emptyPlan() {
 
 export function newState(random = Math.random) {
   const allergens = Object.fromEntries(ALLERGENS.map((a) => [a.id, { status: 'new', lastGiven: null }]));
-  return { version: 1, plan: fillPlan(emptyPlan(), allergens, localDay(), random), fridge: [], allergens, stash: [], gapsFilled: true };
+  return { version: 1, plan: fillPlan(emptyPlan(), allergens, localDay(), random), fridge: [], allergens, stash: [], log: [], triedBefore: [], gapsFilled: true };
 }
 
+const knownFoods = (ids) => [...new Set(ids)].filter((id) => typeof id === 'string' && Object.hasOwn(INGREDIENTS, id));
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Why a batch can't be saved, or null if it's fine. */
@@ -117,6 +128,7 @@ export function batchProblem({ name, count, date }) {
  * ingredients this version doesn't know are dropped, so old backups still load.
  * Slots that lose their meal get a new one. Slots the user emptied stay empty,
  * except once for data from before `gapsFilled`, when the two looked the same.
+ * Data from before the meal log has no `log` or `triedBefore`, so both start empty.
  */
 export function parseState(raw, random = Math.random) {
   const bad = () => new Error('This file isn’t a planner backup, or it’s damaged.');
@@ -150,8 +162,69 @@ export function parseState(raw, random = Math.random) {
     return { id: i + 1, name: batch.name.trim(), count: batch.count, date: batch.date };
   });
 
-  const fridge = [...new Set(raw.fridge)].filter((id) => typeof id === 'string' && Object.hasOwn(INGREDIENTS, id));
-  return { version: 1, plan: fillPlan(plan, allergens, localDay(), random, refill), fridge, allergens, stash, gapsFilled: true };
+  const { log: rawLog = [], triedBefore = [] } = raw;
+  if (!Array.isArray(rawLog) || !Array.isArray(triedBefore)) throw bad();
+  let log = [];
+  for (const entry of rawLog) {
+    if (!isObject(entry) || !isDay(entry.date) || !Array.isArray(entry.foods)) throw bad();
+    if (!SLOTS.some((s) => s.id === entry.slot) || !WENT.includes(entry.went)) throw bad();
+    const foods = knownFoods(entry.foods);
+    if (foods.length) log = logMeal(log, { ...entry, foods });
+  }
+
+  return {
+    version: 1,
+    plan: fillPlan(plan, allergensNow({ allergens, log }), localDay(), random, refill),
+    fridge: knownFoods(raw.fridge),
+    allergens, stash, log,
+    triedBefore: knownFoods(triedBefore),
+    gapsFilled: true,
+  };
+}
+
+// ---------- Meal log ----------
+
+export const WENT = ['loved', 'some', 'no'];
+
+/** One entry per date and slot, replacing any earlier one. A null `went` just removes it. */
+export function logMeal(log, { date, slot, foods, went }) {
+  const others = log.filter((entry) => entry.date !== date || entry.slot !== slot);
+  return went ? [...others, { date, slot, foods: [...foods], went }] : others;
+}
+
+const slotOrder = (id) => SLOTS.findIndex((slot) => slot.id === id);
+
+/**
+ * Map of food id to { offered, loved, some, no, last, lastWent, eaten }, for foods
+ * that have been offered or tried before. A refusal counts as offered, not eaten.
+ */
+export function foodHistory({ log, triedBefore }) {
+  const history = new Map(triedBefore.map((id) => [id, { offered: 0, loved: 0, some: 0, no: 0, last: null, lastWent: null, eaten: true }]));
+  // Earlier days can be logged late, so put meals in the order they were eaten.
+  const inOrder = [...log].sort((a, b) => a.date.localeCompare(b.date) || slotOrder(a.slot) - slotOrder(b.slot));
+  for (const { date, foods, went } of inOrder) {
+    for (const id of foods) {
+      const food = history.get(id) ?? { offered: 0, loved: 0, some: 0, no: 0, eaten: false };
+      history.set(id, { ...food, offered: food.offered + 1, [went]: food[went] + 1, last: date, lastWent: went, eaten: food.eaten || went !== 'no' });
+    }
+  }
+  return history;
+}
+
+/** Dates of logged meals where the allergen was eaten, oldest first. */
+export const datesEaten = (log, allergen) =>
+  log.filter((entry) => entry.went !== 'no' && contains(entry.foods, allergen)).map((entry) => entry.date).sort();
+
+/**
+ * Allergens with `lastGiven` moved on to the last logged meal, if that's later.
+ * Worked out each time rather than saved, so undoing a log entry undoes this too.
+ * Never changes a status: only a parent can say there was no reaction.
+ */
+export function allergensNow({ allergens, log }) {
+  return Object.fromEntries(Object.entries(allergens).map(([id, entry]) => {
+    const logged = datesEaten(log, id).at(-1);
+    return [id, logged && logged > (entry.lastGiven ?? '') ? { ...entry, lastGiven: logged } : entry];
+  }));
 }
 
 // ---------- Allergens ----------
