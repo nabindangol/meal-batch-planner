@@ -183,8 +183,9 @@ main > section { display: grid; gap: 10px; margin-top: 10px; }
 .cube.n3 i:first-child { grid-column: 1 / -1; }
 
 .tags { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.85rem; line-height: 1.3; color: var(--ink-soft); }
-.tag.iron, .tag.water, .tag.fresh, .tag.avoid { padding: 1px 7px; border-radius: 6px; color: var(--ink); }
+.tag.iron, .tag.good, .tag.water, .tag.fresh, .tag.avoid { padding: 1px 7px; border-radius: 6px; color: var(--ink); }
 .tag.iron { background: var(--pea); }
+.tag.good { background: #dcd8f6; }
 .tag.water { background: #bfe0f2; }
 .tag.fresh { background: var(--carrot); }
 .tag.avoid { background: var(--beet); color: #fff; }
@@ -234,6 +235,8 @@ main > section { display: grid; gap: 10px; margin-top: 10px; }
 .prep li { display: grid; grid-template-columns: 14px 1fr; gap: 0 10px; }
 .prep li::before { content: ''; grid-row: 1 / 3; width: 14px; height: 100%; border-radius: 5px; background: var(--c); box-shadow: inset 0 0 0 1px rgb(23 48 60 / 0.16); }
 .prep span { font-size: 0.95rem; }
+
+.benefits { display: grid; gap: 6px; padding-left: 18px; list-style: disc; font-size: 0.95rem; }
 
 /* ---------- Fridge ---------- */
 

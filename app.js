@@ -1,4 +1,4 @@
-import { AISLES, ALLERGENS, DAYS, INGREDIENTS, SLOTS } from './data.js';
+import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RECIPE_SOURCES, SLOTS } from './data.js';
 import {
   MAX_OILY_FISH, MEALS, REPEAT_DAYS, allergenStatus, allergensWith, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay,
   mealById, mealCount, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals,
@@ -13,7 +13,10 @@ const main = $('main');
 const dialog = $('dialog');
 const TEXTURE = { mash: 'Mash', finger: 'Finger food', both: 'Mash and finger food' };
 const allergenName = (id) => ALLERGENS.find((a) => a.id === id).name;
-const listNames = (ids) => new Intl.ListFormat('en-GB').format(ids.map((id) => allergenName(id).replace(/^./, (c) => c.toLowerCase())));
+const lowerFirst = (text) => text.replace(/^./, (c) => c.toLowerCase());
+const list = (items) => new Intl.ListFormat('en-GB').format(items);
+const listNames = (ids) => list(ids.map((id) => lowerFirst(allergenName(id))));
+const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
 const niceDate = (day) => new Date(`${day}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const daysAgo = (n) => (n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`);
 const smoothScroll = (el) => el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -51,7 +54,14 @@ function load() {
   let saved = null;
   try {
     saved = localStorage.getItem(STORE);
-    if (saved) return parseState(JSON.parse(saved));
+    if (saved) {
+      const raw = JSON.parse(saved);
+      const parsed = parseState(raw);
+      if (JSON.stringify(raw.plan) !== JSON.stringify(parsed.plan)) setTimeout(toast, 0, 'New meals added to your empty slots. Tap any meal to swap it.');
+      // Save straight away, so meals chosen for empty slots don't change on every visit.
+      try { localStorage.setItem(STORE, JSON.stringify(parsed)); } catch { /* reported on the first change */ }
+      return parsed;
+    }
   } catch {
     // Keep whatever was there, so it can still be recovered by hand.
     try { if (saved) localStorage.setItem(`${STORE}:unreadable`, saved); } catch { /* storage is blocked */ }
@@ -90,6 +100,7 @@ function mealTags(meal) {
   return h('span', { className: 'tags' },
     h('span', { className: 'tag' }, TEXTURE[meal.texture]),
     meal.iron && h('span', { className: 'tag iron' }, 'Iron-rich'),
+    meal.goodFor.length > 0 && h('span', { className: 'tag good' }, `Good for ${list(meal.goodFor)}`),
     meal.water.length > 0 && h('span', { className: 'tag water' }, 'Extra sips of water'),
     cleared.length > 0 && h('span', { className: 'tag' }, `Contains ${listNames(cleared)}`),
     fresh.length > 0 && h('span', { className: 'tag fresh' }, `Not introduced yet: ${listNames(fresh)}`),
@@ -110,10 +121,32 @@ function setMeal(dayId, slotId, mealId, message) {
 
 const WATER_WHY = { fibre: 'high in fibre', dry: 'thick or dry' };
 
+/** Names the foods behind each label. Nothing is shown for a meal with no sourced benefit. */
+function benefitDetails(meal) {
+  if (!meal.benefits.length) return [];
+  const foods = (ids) => list(ids.map((id) => lowerFirst(INGREDIENTS[id].name.split(/[,(]/)[0].trim())));
+  return [
+    h('h3', null, 'Why it’s good for your baby'),
+    h('ul', { className: 'benefits' }, meal.benefits.map(({ nutrient, from }) => {
+      const { name, goodFor, does } = NUTRIENTS[nutrient];
+      return h('li', null, h('strong', null, goodFor ? `Good for ${goodFor}. ` : 'Iron-rich. '), `${name} from ${foods(from)} ${does}.`);
+    })),
+    h('p', { className: 'note' }, 'Variety across the week matters more than any one meal. Sources: ',
+      link('https://www.nhs.uk/conditions/vitamins-and-minerals/', 'NHS vitamins and minerals'), ', ',
+      link('https://www.nhs.uk/live-well/eat-well/digestive-health/how-to-get-more-fibre-into-your-diet/', 'NHS fibre'), ', ',
+      link('https://www.nutrition.org.uk/nutritional-information/vitamins-and-minerals/', 'British Nutrition Foundation'), ', ',
+      link('https://www.gov.uk/government/publications/great-britain-nutrition-and-health-claims-nhc-register', 'approved health claims'),
+      meal.uses.includes('millet') && [', ', link('https://www.frontiersin.org/articles/10.3389/fsufs.2021.684447/full', 'research review on millet')], '.'),
+  ];
+}
+
 function mealDetails(meal) {
+  const source = RECIPE_SOURCES[meal.source];
   return [
     mealTags(meal),
     h('p', null, meal.method),
+    source && h('p', { className: 'note' }, 'Adapted from ', link(source.href, source.name), '.'),
+    ...benefitDetails(meal),
     h('h3', null, 'Water with this meal'),
     h('p', null, 'Offer sips of water from an open cup or a free-flow cup.', meal.water.length > 0 &&
       ` This meal is ${meal.water.map((why) => WATER_WHY[why]).join(' and ')}, so offer a few extra sips during and after it. Let your baby decide how much to drink.`),
@@ -136,20 +169,19 @@ function openPicker(day, slot) {
   const current = state.plan[day.id][slot.id];
   const options = MEALS.filter((m) => m.slots.includes(slot.id) && m.id !== current && !allergensWith(m, state.allergens, 'avoid').length);
   const isFresh = (m) => allergensWith(m, state.allergens, 'new').length > 0;
-  const list = (meals) => h('ul', { className: 'meal-list' }, meals.map((meal) =>
+  const mealList = (meals) => h('ul', { className: 'meal-list' }, meals.map((meal) =>
     h('li', null, h('button', { className: 'meal', onclick: () => setMeal(day.id, slot.id, meal.id, `${meal.name} added to ${day.name}`) },
       cube(meal.uses), h('span', { className: 'meal-text' }, h('span', { className: 'meal-name' }, meal.name), mealTags(meal))))));
   const known = options.filter((m) => !isFresh(m));
   const fresh = options.filter(isFresh);
   openDialog(`${day.name} ${slot.name.toLowerCase()}`,
-    list(known),
+    mealList(known),
     fresh.length > 0 && h('h3', null, 'Contains something not introduced yet'),
     fresh.length > 0 && h('p', { className: 'note' }, 'Try one new allergen at a time, in a very small amount, when your baby is well.'),
-    fresh.length > 0 && list(fresh));
+    fresh.length > 0 && mealList(fresh));
 }
 
 function waterGuide() {
-  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   return h('details', { className: 'guide' },
     h('summary', null, 'How much water does my baby need?'),
     h('ul', null,
@@ -183,7 +215,7 @@ function weekScreen() {
           'data-key': 'clear', disabled: filled === 0,
           onclick: () => confirm('Clear all the meals in this week?') && update((s) => { s.plan = emptyPlan(); }, 'Week cleared'),
         }, 'Clear week'))),
-    h('p', { className: 'note' }, 'At 7 months, babies move gradually towards 3 meals a day, so leave slots empty if yours isn’t there yet. Filling uses only allergens you’ve marked as cleared.'),
+    h('p', { className: 'note' }, 'At 7 months, babies move gradually towards 3 meals a day. If yours isn’t there yet, just skip one. Filling uses only allergens you’ve marked as cleared.'),
     oily > MAX_OILY_FISH && h('p', { className: 'warning', role: 'status' }, `This week has ${oily} meals with salmon or sardines. The NHS limit for oily fish is ${MAX_OILY_FISH} portions a week for girls, so swap one out.`),
     waterGuide(),
     h('div', { className: 'jump', role: 'group', 'aria-label': 'Jump to a day' }, DAYS.map((day) =>

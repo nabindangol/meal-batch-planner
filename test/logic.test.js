@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AISLES, ALLERGENS, DAYS, INGREDIENTS, RAW_MEALS, SLOTS } from '../data.js';
+import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RAW_MEALS, RECIPE_SOURCES, SLOTS } from '../data.js';
 import {
   MAX_OILY_FISH, MEALS, allergenStatus, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay, mealById,
   mealText, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals, unsafeReasons,
@@ -44,7 +44,7 @@ test('each allergen has a meal containing only that allergen, so it can be tried
 test('an allergen named in a meal is always labelled', () => {
   const words = {
     milk: /\b(milk|yoghurt|dahi|cheddar|cheese|paneer|ghee)\b/i, egg: /\b(eggs?|eggy|omelette)\b/i,
-    gluten: /\b(wheat|oats|bread|toast|pasta|couscous|roti|semolina)\b/i, peanut: /\bpeanut/i, treenut: /\b(almonds?|cashews?|walnuts?)\b/i,
+    gluten: /\b(wheat|oats|bread|toast|pasta|couscous|roti|semolina|suji)\b/i, peanut: /\bpeanut/i, treenut: /\b(almonds?|cashews?|walnuts?)\b/i,
     sesame: /\b(tahini|sesame|til)\b/i, soya: /\b(tofu|soya)\b/i, fish: /\b(fish|fishcakes|salmon|cod|sardines?)\b/i,
     shellfish: /\bprawns?\b/i, mustard: /\bmustard\b/i,
   };
@@ -62,6 +62,18 @@ test('fibre-rich, thick or dry meals ask for extra water; soft wet ones do not',
   assert.deepEqual(mealById('buffalo-fingers').water, ['dry']);
   assert.deepEqual(mealById('chickpea-tahini').water, ['fibre', 'dry']);
   assert.deepEqual(mealById('chicken-courgette').water, []);
+});
+
+test('benefits only come from ingredients with a sourced nutrient', () => {
+  for (const [id, item] of Object.entries(INGREDIENTS)) for (const n of item.gives ?? []) assert.ok(NUTRIENTS[n]?.goodFor, `${id}: ${n}`);
+  for (const meal of MEALS) if (meal.source) assert.ok(RECIPE_SOURCES[meal.source], meal.name);
+  assert.deepEqual(mealById('jaulo-veg').goodFor, ['eyes', 'digestion']);
+  assert.deepEqual(mealById('jaulo-veg').benefits.find((b) => b.nutrient === 'vitA').from, ['carrot', 'spinach']);
+  assert.deepEqual(mealById('quinoa-pear-grape').goodFor, [], 'no source, so no label');
+  // Corrections found in the sources: keep them from creeping back.
+  assert.ok(!INGREDIENTS.spinach.gives.includes('calcium'), 'the NHS excludes spinach');
+  assert.ok(!INGREDIENTS.sardines.gives.includes('calcium'), 'we remove the bones');
+  assert.ok(!INGREDIENTS.tofu.iron, 'no source names tofu as an iron source');
 });
 
 test('rules block unsafe food', () => {
@@ -196,8 +208,8 @@ test('bad backups are rejected; unknown meals and ingredients are dropped', () =
   old.plan.mon.breakfast = 'lentil-dal';
   old.fridge = ['carrot', 'carrot', 'constructor', 7];
   const parsed = parseState(old);
-  assert.equal(parsed.plan.mon.lunch, null);
-  assert.equal(parsed.plan.mon.breakfast, null, 'a dinner was accepted as breakfast');
+  assert.ok(mealById(parsed.plan.mon.lunch), 'a removed meal is replaced');
+  assert.ok(mealById(parsed.plan.mon.breakfast).slots.includes('breakfast'), 'a dinner was accepted as breakfast');
   assert.deepEqual(parsed.fridge, ['carrot']);
   assert.equal(Object.keys(parsed.plan).length * SLOTS.length, 21);
 });
@@ -211,15 +223,31 @@ test('data saved before mustard was tracked, or with removed foods, still loads'
   old.plan.thu.dinner = 'lentil-dal';
   old.fridge = ['turkey', 'carrot'];
   old.stash = [{ id: 1, name: 'Carrot mash', count: 8, date: TODAY }];
+  old.plan.fri.lunch = null;
   const parsed = parseState(old);
   assert.deepEqual(parsed.allergens.mustard, { status: 'new', lastGiven: null });
   assert.equal(parsed.allergens.fish.status, 'avoid');
   assert.deepEqual(parsed.allergens.egg, old.allergens.egg);
-  assert.equal(parsed.plan.wed.dinner, null);
+  assert.ok(mealById(parsed.plan.wed.dinner), 'a removed meal is replaced');
+  assert.ok(mealById(parsed.plan.wed.dinner).allergens.every((a) => a === 'egg'), 'the replacement uses only cleared allergens');
+  assert.equal(parsed.plan.fri.lunch, null, 'a slot the user emptied stays empty');
   assert.equal(parsed.plan.thu.dinner, 'lentil-dal');
   assert.deepEqual(parsed.fridge, ['carrot']);
   assert.deepEqual(parsed.stash, old.stash);
 
   delete old.allergens.fish;
   assert.throws(() => parseState(old), /backup/, 'losing any other allergen must not pass as "not introduced"');
+});
+
+test('blank slots saved before gaps were filled get a meal once', () => {
+  const old = JSON.parse(JSON.stringify(newState()));
+  delete old.gapsFilled;
+  old.plan.mon.lunch = null;
+  old.plan.sun.dinner = null;
+  const kept = old.plan.tue.lunch;
+  const parsed = parseState(old);
+  assert.equal(plannedMeals(parsed.plan).length, 21);
+  assert.equal(parsed.plan.tue.lunch, kept);
+  parsed.plan.mon.lunch = null;
+  assert.equal(parseState(parsed).plan.mon.lunch, null, 'cleared later, so it stays empty');
 });

@@ -1,4 +1,4 @@
-import { AISLES, ALLERGENS, DAYS, INGREDIENTS, RAW_MEALS, SLOTS } from './data.js';
+import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RAW_MEALS, SLOTS } from './data.js';
 
 export const REPEAT_DAYS = 7; // BSACI/BDA parent leaflet: "at least once per week"
 export const MAX_OILY_FISH = 2; // a week; the NHS limit for girls
@@ -46,12 +46,22 @@ function extraWater(meal) {
   return ['fibre', 'dry'].filter((why) => items.some((item) => item.water === why) || (why === 'dry' && bakedFinger));
 }
 
+/** [{ nutrient, from: [ingredient ids] }] for nutrients with a published source. May be empty. */
+function benefits(meal) {
+  const gives = (id) => [...(INGREDIENTS[id].iron ? ['iron'] : []), ...(INGREDIENTS[id].gives ?? [])];
+  return Object.keys(NUTRIENTS)
+    .map((nutrient) => ({ nutrient, from: meal.uses.filter((id) => gives(id).includes(nutrient)) }))
+    .filter(({ from }) => from.length);
+}
+
 /** The only meal list the app uses: anything that breaks a rule never gets in. */
 export const MEALS = RAW_MEALS.filter((meal) => unsafeReasons(mealText(meal)).length === 0).map((meal) => ({
   ...meal,
   iron: meal.uses.some((id) => INGREDIENTS[id].iron),
   oily: meal.uses.some((id) => INGREDIENTS[id].oily),
   water: extraWater(meal),
+  benefits: benefits(meal),
+  goodFor: [...new Set(benefits(meal).map((b) => NUTRIENTS[b.nutrient].goodFor).filter(Boolean))],
   allergens: ALLERGENS.map((a) => a.id).filter((a) => contains(meal, a)),
 }));
 
@@ -85,7 +95,7 @@ export function emptyPlan() {
 
 export function newState(random = Math.random) {
   const allergens = Object.fromEntries(ALLERGENS.map((a) => [a.id, { status: 'new', lastGiven: null }]));
-  return { version: 1, plan: fillPlan(emptyPlan(), allergens, localDay(), random), fridge: [], allergens, stash: [] };
+  return { version: 1, plan: fillPlan(emptyPlan(), allergens, localDay(), random), fridge: [], allergens, stash: [], gapsFilled: true };
 }
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -105,17 +115,22 @@ export function batchProblem({ name, count, date }) {
  * Check saved or restored data and return a clean copy. Throws with a readable
  * message if it isn't planner data or a batch breaks the rules. Meals and
  * ingredients this version doesn't know are dropped, so old backups still load.
+ * Slots that lose their meal get a new one. Slots the user emptied stay empty,
+ * except once for data from before `gapsFilled`, when the two looked the same.
  */
-export function parseState(raw) {
+export function parseState(raw, random = Math.random) {
   const bad = () => new Error('This file isn’t a planner backup, or it’s damaged.');
   if (!isObject(raw) || raw.version !== 1 || !isObject(raw.plan) || !isObject(raw.allergens)) throw bad();
   if (!Array.isArray(raw.fridge) || !Array.isArray(raw.stash)) throw bad();
 
   const plan = emptyPlan();
+  const refill = new Set();
   for (const day of DAYS) {
     for (const slot of SLOTS) {
-      const meal = mealById(raw.plan[day.id]?.[slot.id]);
+      const saved = raw.plan[day.id]?.[slot.id];
+      const meal = mealById(saved);
       if (meal?.slots.includes(slot.id)) plan[day.id][slot.id] = meal.id;
+      else if (saved || !raw.gapsFilled) refill.add(`${day.id}-${slot.id}`);
     }
   }
 
@@ -136,7 +151,7 @@ export function parseState(raw) {
   });
 
   const fridge = [...new Set(raw.fridge)].filter((id) => typeof id === 'string' && Object.hasOwn(INGREDIENTS, id));
-  return { version: 1, plan, fridge, allergens, stash };
+  return { version: 1, plan: fillPlan(plan, allergens, localDay(), random, refill), fridge, allergens, stash, gapsFilled: true };
 }
 
 // ---------- Allergens ----------
@@ -160,21 +175,23 @@ export function plannedMeals(plan) {
 /**
  * Fill empty slots only. Uses meals whose allergens are all cleared, keeps an
  * iron-rich meal in each day, caps oily fish, and works in every cleared
- * allergen (due ones first) so each comes round weekly.
+ * allergen (due ones first) so each comes round weekly. Published recipes get a
+ * small preference. `only` limits it to a Set of "day-slot" keys.
  */
-export function fillPlan(plan, allergens, today, random = Math.random) {
+export function fillPlan(plan, allergens, today, random = Math.random, only = null) {
   const next = structuredClone(plan);
+  const canFill = (day, slot) => !next[day.id][slot.id] && (!only || only.has(`${day.id}-${slot.id}`));
   const allowed = MEALS.filter((meal) => meal.allergens.every((a) => allergens[a].status === 'cleared'));
   const isDue = (a) => allergenStatus(allergens[a], today).kind === 'due';
 
   for (const day of DAYS) {
     for (const slot of SLOTS) {
-      if (next[day.id][slot.id]) continue;
+      if (!canFill(day, slot)) continue;
       const planned = plannedMeals(next);
       const todays = planned.filter((p) => p.day.id === day.id).map((p) => p.meal);
       const covered = new Set(planned.flatMap((p) => p.meal.allergens));
       const oily = planned.filter((p) => p.meal.oily).length;
-      const lastEmptySlot = SLOTS.filter((s) => !next[day.id][s.id]).length === 1;
+      const lastEmptySlot = SLOTS.filter((s) => canFill(day, s)).length === 1;
       const needsIron = !todays.some((meal) => meal.iron);
 
       let options = allowed.filter((meal) => meal.slots.includes(slot.id) && !(meal.oily && oily >= MAX_OILY_FISH));
@@ -185,7 +202,7 @@ export function fillPlan(plan, allergens, today, random = Math.random) {
         const repeatedToday = todays.some((m) => m.id === meal.id) ? 1 : 0;
         const sharedToday = todays.flatMap((m) => m.uses).filter((id) => meal.uses.includes(id)).length;
         const newlyCovered = meal.allergens.filter((a) => !covered.has(a)).reduce((sum, a) => sum + (isDue(a) ? 40 : 25), 0);
-        return newlyCovered - uses * 20 - repeatedToday * 100 - sharedToday * 4 + (needsIron && meal.iron ? 8 : 0) + random() * 6;
+        return newlyCovered - uses * 20 - repeatedToday * 100 - sharedToday * 4 + (needsIron && meal.iron ? 8 : 0) + (meal.source ? 5 : 0) + random() * 6;
       };
       const best = options.map((meal) => [score(meal), meal]).sort((a, b) => b[0] - a[0])[0];
       if (best) next[day.id][slot.id] = best[1].id;
