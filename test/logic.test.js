@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AISLES, ALLERGENS, DAYS, INGREDIENTS, RAW_MEALS, SLOTS } from '../data.js';
+import {
+  MAX_OILY_FISH, MEALS, allergenStatus, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay, mealById,
+  mealText, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals, unsafeReasons,
+} from '../logic.js';
+
+const TODAY = '2026-12-23';
+const allergens = (overrides = {}) =>
+  Object.fromEntries(ALLERGENS.map(({ id }) => [id, overrides[id] ?? { status: 'new', lastGiven: null }]));
+const allCleared = (lastGiven = TODAY) =>
+  Object.fromEntries(ALLERGENS.map(({ id }) => [id, { status: 'cleared', lastGiven }]));
+
+test('every built-in meal passes the safety rules and is well formed', () => {
+  assert.equal(MEALS.length, RAW_MEALS.length, 'a built-in meal was filtered out by the rules');
+  assert.equal(new Set(MEALS.map((m) => m.id)).size, MEALS.length);
+  for (const meal of MEALS) {
+    assert.deepEqual(unsafeReasons(mealText(meal)), [], meal.name);
+    assert.ok(meal.uses.every((id) => INGREDIENTS[id]), meal.name);
+    assert.ok(['mash', 'finger', 'both'].includes(meal.texture), meal.name);
+  }
+});
+
+test('no beef or pork anywhere', () => {
+  const everything = [...MEALS.map(mealText), ...Object.values(INGREDIENTS).map((i) => `${i.name} ${i.prep}`)].join(' ');
+  assert.doesNotMatch(everything, /\b(beef|veal|pork|ham|bacon|gammon|sausages?|chorizo|gelatine?|lard)\b/i);
+});
+
+test('every ingredient has prep advice, an aisle, a colour and a meal', () => {
+  for (const [id, item] of Object.entries(INGREDIENTS)) {
+    assert.ok(item.prep.length > 10, id);
+    assert.ok(AISLES.includes(item.aisle), id);
+    assert.match(item.color, /^#[0-9A-F]{6}$/, id);
+    assert.ok(MEALS.some((m) => m.uses.includes(id)), `${id} is in no meal`);
+    if (item.allergen) assert.ok(ALLERGENS.some((a) => a.id === item.allergen), id);
+  }
+});
+
+test('each allergen has a meal containing only that allergen, so it can be tried alone', () => {
+  for (const { id } of ALLERGENS) assert.ok(MEALS.some((m) => m.allergens.length === 1 && m.allergens[0] === id), id);
+});
+
+test('rules block unsafe food', () => {
+  for (const text of [
+    'Honey porridge', 'honey-glazed carrot', 'Honeycomb', 'whole nuts', 'Whole almonds', 'chopped walnuts', 'Peanuts',
+    'crunchy peanut butter', 'almond butter with whole almonds', 'Lamb with salt', 'salted butter', 'Sea salt mash',
+    'stock cube soup', 'soy sauce tofu', 'brown sugar oats', 'sugary oats', 'maple syrup pancakes', 'strawberry jam',
+    'no added sugar, honey', 'swordfish mash', 'Rice milk porridge', 'HONEY',
+  ]) assert.notDeepEqual(unsafeReasons(text), [], text);
+});
+
+test('rules allow safe food with similar words', () => {
+  for (const text of [
+    'unsalted butter mash', 'Butternut squash', 'honeydew melon', 'honey dew melon', 'sugar snap peas', 'coconut dal',
+    'smooth peanut butter porridge', 'ground almonds', 'Lamb mash, no added salt', 'no added salt or sugar',
+    'sugar-free puree', 'nutmeg squash', 'nut-free flapjack', 'chestnut mushroom mash', 'butter beans', 'hamster shapes',
+  ]) assert.deepEqual(unsafeReasons(text), [], text);
+});
+
+test('days use the local calendar, and cross clock changes and years', () => {
+  assert.equal(localDay(new Date(2026, 6, 1, 0, 30)), '2026-07-01');
+  assert.equal(localDay(new Date(2026, 6, 1, 23, 59)), '2026-07-01');
+  assert.equal(daysSince('2026-03-28', '2026-03-30'), 2);
+  assert.equal(daysSince('2026-12-30', '2027-01-06'), 7);
+  assert.ok(isDay('2028-02-29'));
+  for (const bad of ['2026-02-30', '2026-13-01', '23/12/2026', '', null]) assert.ok(!isDay(bad), String(bad));
+});
+
+test('a cleared allergen is due from day 7', () => {
+  const on = (lastGiven, status = 'cleared') => allergenStatus({ status, lastGiven }, TODAY).kind;
+  assert.equal(on('2026-12-17'), 'ok');
+  assert.equal(on('2026-12-16'), 'due');
+  assert.equal(on('2026-12-15'), 'due');
+  assert.equal(on(null), 'due');
+  assert.equal(on('2026-01-01', 'new'), 'new');
+  assert.equal(on('2026-01-01', 'avoid'), 'avoid');
+});
+
+test('filling the week: complete, iron-rich daily, only cleared allergens', () => {
+  const setups = [
+    allergens(),
+    allergens({ peanut: { status: 'avoid', lastGiven: null }, egg: { status: 'cleared', lastGiven: TODAY } }),
+    allergens({ fish: { status: 'cleared', lastGiven: '2026-12-01' } }),
+    allCleared('2026-12-01'),
+  ];
+  for (const setup of setups) {
+    for (let i = 0; i < 200; i++) {
+      const plan = fillPlan(emptyPlan(), setup, TODAY);
+      const planned = plannedMeals(plan);
+      assert.equal(planned.length, 21);
+      for (const day of DAYS) assert.ok(planned.some((p) => p.day.id === day.id && p.meal.iron), `${day.id} has no iron`);
+      for (const { meal, slot } of planned) {
+        assert.ok(meal.slots.includes(slot.id));
+        assert.ok(meal.allergens.every((a) => setup[a].status === 'cleared'), meal.name);
+      }
+      assert.ok(planned.filter((p) => p.meal.oily).length <= MAX_OILY_FISH);
+      const covered = new Set(planned.flatMap((p) => p.meal.allergens));
+      for (const { id } of ALLERGENS) if (setup[id].status === 'cleared') assert.ok(covered.has(id), `${id} not in the week`);
+    }
+  }
+});
+
+test('filling the week keeps chosen meals and still finds iron for a part-filled day', () => {
+  const plan = emptyPlan();
+  plan.mon.lunch = 'veg-sticks';
+  plan.mon.dinner = 'wedges-pea';
+  const filled = fillPlan(plan, allergens(), TODAY);
+  assert.equal(filled.mon.lunch, 'veg-sticks');
+  assert.equal(filled.mon.dinner, 'wedges-pea');
+  assert.ok(mealById(filled.mon.breakfast).iron);
+  assert.equal(plan.mon.breakfast, null, 'the original plan was changed');
+});
+
+test('fridge suggestions put ready meals first and leave out avoided allergens', () => {
+  const list = suggestMeals(['lentils', 'sweetPotato', 'cod'], allergens());
+  assert.equal(list[0].meal.id, 'lentil-sweet-potato');
+  assert.deepEqual(list.map((s) => s.missing.length), list.map((s) => s.missing.length).sort());
+  assert.ok(list.some((s) => s.meal.id === 'cod-cakes' && s.fresh.includes('fish')));
+  const avoiding = suggestMeals(['lentils', 'sweetPotato', 'cod'], allergens({ fish: { status: 'avoid', lastGiven: null } }));
+  assert.ok(!avoiding.some((s) => s.meal.allergens.includes('fish')));
+  assert.deepEqual(suggestMeals([], allergens()), []);
+});
+
+test('shopping list counts meals, drops fridge items and exports markdown', () => {
+  const plan = emptyPlan();
+  plan.mon.lunch = 'lentil-sweet-potato';
+  plan.tue.lunch = 'lentil-sweet-potato';
+  plan.tue.dinner = 'wedges-pea';
+  const groups = shoppingList(plan, ['lentils']);
+  assert.deepEqual(groups, [
+    { aisle: 'Fruit and veg', items: [{ id: 'sweetPotato', name: 'Sweet potato', meals: 3 }] },
+    { aisle: 'Frozen', items: [{ id: 'peas', name: 'Frozen peas', meals: 1 }] },
+  ]);
+  assert.equal(
+    shoppingMarkdown(groups),
+    '# Baby’s shopping list\n\n## Fruit and veg\n\n- [ ] Sweet potato (3 meals)\n\n## Frozen\n\n- [ ] Frozen peas (1 meal)\n',
+  );
+});
+
+test('batches are checked', () => {
+  const ok = { name: 'Carrot mash', count: 8, date: TODAY };
+  assert.equal(batchProblem(ok), null);
+  for (const change of [{ name: ' ' }, { name: 'x'.repeat(61) }, { name: 'Honey carrots' }, { count: -1 }, { count: 1.5 }, { count: NaN }, { date: '' }]) {
+    assert.ok(batchProblem({ ...ok, ...change }), JSON.stringify(change));
+  }
+});
+
+test('a backup survives a round trip', () => {
+  const state = newState();
+  state.fridge = ['carrot'];
+  state.allergens.egg = { status: 'cleared', lastGiven: TODAY };
+  state.stash = [{ id: 1, name: 'Carrot mash', count: 8, date: TODAY }];
+  assert.deepEqual(parseState(JSON.parse(JSON.stringify(state))), state);
+});
+
+test('bad backups are rejected; unknown meals and ingredients are dropped', () => {
+  const good = () => JSON.parse(JSON.stringify(newState()));
+  for (const bad of [null, [], {}, 'text', { ...good(), version: 2 }, { ...good(), stash: {} }, { ...good(), allergens: {} }]) {
+    assert.throws(() => parseState(bad), /backup/);
+  }
+  const honey = good();
+  honey.stash = [{ id: 1, name: 'Honey carrots', count: 1, date: TODAY }];
+  assert.throws(() => parseState(honey), /botulism/);
+  const badDate = good();
+  badDate.allergens.egg = { status: 'cleared', lastGiven: 'yesterday' };
+  assert.throws(() => parseState(badDate), /backup/);
+
+  const old = good();
+  old.plan.mon.lunch = 'gone';
+  old.plan.mon.breakfast = 'lentil-dal';
+  old.fridge = ['carrot', 'carrot', 'constructor', 7];
+  const parsed = parseState(old);
+  assert.equal(parsed.plan.mon.lunch, null);
+  assert.equal(parsed.plan.mon.breakfast, null, 'a dinner was accepted as breakfast');
+  assert.deepEqual(parsed.fridge, ['carrot']);
+  assert.equal(Object.keys(parsed.plan).length * SLOTS.length, 21);
+});

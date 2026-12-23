@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>7M Meal &amp; Batch Planner</title>
+  <meta name="description" content="Weekly meals, allergen repeats and freezer cubes for a 7-month-old.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#DCE8ED">
+  <meta name="apple-mobile-web-app-title" content="Meal Planner">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="preload" href="fonts/gabarito.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>7M Meal &amp; Batch Planner</h1>
+    <button type="button" class="quiet" id="open-backup">Backup</button>
+  </header>
+
+  <details class="advice">
+    <summary>Meal ideas, not medical advice. Follow NHS weaning guidance and your health visitor or GP. <span>Safety and links</span></summary>
+    <ul>
+      <li>This planner never includes honey, whole nuts, or added salt or sugar.</li>
+      <li>Stay with your baby while they eat, sitting upright in a highchair.</li>
+      <li>Offer new allergens one at a time, in very small amounts. If your baby has eczema or a diagnosed allergy, or allergies run in the family, talk to your GP or health visitor first.</li>
+      <li><strong>Severe allergic reaction, or choking that back blows don’t clear: call 999.</strong></li>
+    </ul>
+    <p class="links">
+      <a href="https://www.nhs.uk/best-start-in-life/baby/weaning/" target="_blank" rel="noopener">NHS weaning</a>
+      <a href="https://www.nhs.uk/best-start-in-life/baby/weaning/safe-weaning/food-allergies/" target="_blank" rel="noopener">NHS food allergies</a>
+      <a href="https://www.nhs.uk/best-start-in-life/baby/weaning/safe-weaning/choking-and-gagging-on-food/" target="_blank" rel="noopener">NHS choking and gagging</a>
+      <a href="https://www.nhs.uk/best-start-in-life/baby/weaning/safe-weaning/preparing-food-safely/" target="_blank" rel="noopener">NHS preparing food safely</a>
+    </p>
+  </details>
+
+  <main id="main" tabindex="-1"><noscript>This planner needs JavaScript turned on.</noscript></main>
+
+  <nav class="tabs" aria-label="Screens">
+    <a href="#week">Week</a>
+    <a href="#fridge">Fridge</a>
+    <a href="#allergens">Allergens</a>
+    <a href="#freezer">Freezer</a>
+    <a href="#shopping">Shopping</a>
+  </nav>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <h2 id="dialog-title"></h2>
+      <button type="button" class="quiet" id="dialog-close">Close</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,525 @@
+import { AISLES, ALLERGENS, DAYS, INGREDIENTS, SLOTS } from './data.js';
+import {
+  MEALS, REPEAT_DAYS, allergenStatus, allergensWith, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay,
+  mealById, mealCount, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals,
+} from './logic.js';
+
+// Prefixed because every site under the same github.io address shares localStorage.
+const STORE = 'meal-batch-planner:state';
+const HINT = 'meal-batch-planner:install-hint-closed';
+
+const $ = (id) => document.getElementById(id);
+const main = $('main');
+const dialog = $('dialog');
+const TEXTURE = { mash: 'Mash', finger: 'Finger food', both: 'Mash and finger food' };
+const allergenName = (id) => ALLERGENS.find((a) => a.id === id).name;
+const listNames = (ids) => new Intl.ListFormat('en-GB').format(ids.map((id) => allergenName(id).replace(/^./, (c) => c.toLowerCase())));
+const niceDate = (day) => new Date(`${day}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const daysAgo = (n) => (n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`);
+const smoothScroll = (el) => el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+const todayId = () => DAYS[(new Date().getDay() + 6) % 7].id;
+
+// ---------- Small DOM helper. Text is always added as text, never as HTML. ----------
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  if (tag === 'button') el.type = 'button';
+  for (const [key, value] of Object.entries(props ?? {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'color') el.style.setProperty('--c', value);
+    else if (key in el && key !== 'list') el[key] = value;
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c !== undefined && c !== null && c !== false));
+  return el;
+}
+
+let toastTimer;
+function toast(message) {
+  $('toast').textContent = message;
+  $('toast').classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 4000);
+}
+
+// ---------- State ----------
+
+let state = load();
+
+function load() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(STORE);
+    if (saved) return parseState(JSON.parse(saved));
+  } catch {
+    // Keep whatever was there, so it can still be recovered by hand.
+    try { if (saved) localStorage.setItem(`${STORE}:unreadable`, saved); } catch { /* storage is blocked */ }
+    setTimeout(toast, 0, 'Your saved plan couldn’t be read, so this is a new one. Restore a backup if you have one.');
+  }
+  const fresh = newState();
+  try { localStorage.setItem(STORE, JSON.stringify(fresh)); } catch { /* reported on the first change */ }
+  return fresh;
+}
+
+function update(change, message) {
+  change(state);
+  let saved = true;
+  try {
+    localStorage.setItem(STORE, JSON.stringify(state));
+  } catch {
+    saved = false;
+  }
+  render();
+  if (!saved) toast('This change couldn’t be saved. Check that your browser isn’t in private mode or out of space.');
+  else if (message) toast(message);
+}
+
+// ---------- Shared pieces ----------
+
+/** A cube coloured by what's in it. */
+function cube(ingredientIds) {
+  const parts = ingredientIds.slice(0, 4);
+  return h('span', { className: `cube n${parts.length}`, 'aria-hidden': 'true' }, parts.map((id) => h('i', { color: INGREDIENTS[id].color })));
+}
+
+function mealTags(meal) {
+  const avoid = allergensWith(meal, state.allergens, 'avoid');
+  const fresh = allergensWith(meal, state.allergens, 'new');
+  const cleared = allergensWith(meal, state.allergens, 'cleared');
+  return h('span', { className: 'tags' },
+    h('span', { className: 'tag' }, TEXTURE[meal.texture]),
+    meal.iron && h('span', { className: 'tag iron' }, 'Iron-rich'),
+    cleared.length > 0 && h('span', { className: 'tag' }, `Contains ${listNames(cleared)}`),
+    fresh.length > 0 && h('span', { className: 'tag fresh' }, `Not introduced yet: ${listNames(fresh)}`),
+    avoid.length > 0 && h('span', { className: 'tag avoid' }, `Avoid: ${listNames(avoid)}`));
+}
+
+function openDialog(title, ...body) {
+  $('dialog-title').textContent = title;
+  $('dialog-body').replaceChildren(...body.flat().filter(Boolean));
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+}
+
+function setMeal(dayId, slotId, mealId, message) {
+  dialog.close();
+  update((s) => { s.plan[dayId][slotId] = mealId; }, message);
+}
+
+function mealDetails(meal) {
+  return [
+    mealTags(meal),
+    h('p', null, meal.method),
+    h('h3', null, 'Safe prep'),
+    h('ul', { className: 'prep' }, meal.uses.map((id) =>
+      h('li', { color: INGREDIENTS[id].color }, h('strong', null, INGREDIENTS[id].name), h('span', null, INGREDIENTS[id].prep)))),
+  ];
+}
+
+// ---------- Week ----------
+
+function openMeal(day, slot, meal) {
+  openDialog(meal.name, mealDetails(meal),
+    h('div', { className: 'actions' },
+      h('button', { className: 'primary', onclick: () => openPicker(day, slot) }, 'Swap meal'),
+      h('button', { onclick: () => setMeal(day.id, slot.id, null, `${day.name} ${slot.name.toLowerCase()} cleared`) }, 'Clear this meal')));
+}
+
+function openPicker(day, slot) {
+  const current = state.plan[day.id][slot.id];
+  const options = MEALS.filter((m) => m.slots.includes(slot.id) && m.id !== current && !allergensWith(m, state.allergens, 'avoid').length);
+  const isFresh = (m) => allergensWith(m, state.allergens, 'new').length > 0;
+  const list = (meals) => h('ul', { className: 'meal-list' }, meals.map((meal) =>
+    h('li', null, h('button', { className: 'meal', onclick: () => setMeal(day.id, slot.id, meal.id, `${meal.name} added to ${day.name}`) },
+      cube(meal.uses), h('span', { className: 'meal-text' }, h('span', { className: 'meal-name' }, meal.name), mealTags(meal))))));
+  const known = options.filter((m) => !isFresh(m));
+  const fresh = options.filter(isFresh);
+  openDialog(`${day.name} ${slot.name.toLowerCase()}`,
+    list(known),
+    fresh.length > 0 && h('h3', null, 'Contains something not introduced yet'),
+    fresh.length > 0 && h('p', { className: 'note' }, 'Try one new allergen at a time, in a very small amount, when your baby is well.'),
+    fresh.length > 0 && list(fresh));
+}
+
+function weekScreen() {
+  const today = todayId();
+  const filled = plannedMeals(state.plan).length;
+  return [
+    installHint(),
+    h('div', { className: 'screen-head' },
+      h('h2', null, 'This week'),
+      h('div', { className: 'actions' },
+        h('button', {
+          className: 'primary', 'data-key': 'fill', disabled: filled === 21,
+          onclick: () => update((s) => { s.plan = fillPlan(s.plan, s.allergens, localDay()); }, 'Empty slots filled'),
+        }, 'Fill empty slots'),
+        h('button', {
+          'data-key': 'clear', disabled: filled === 0,
+          onclick: () => confirm('Clear all the meals in this week?') && update((s) => { s.plan = emptyPlan(); }, 'Week cleared'),
+        }, 'Clear week'))),
+    h('p', { className: 'note' }, 'At 7 months, babies move gradually towards 3 meals a day, so leave slots empty if yours isn’t there yet. Filling uses only allergens you’ve marked as cleared.'),
+    h('div', { className: 'jump', role: 'group', 'aria-label': 'Jump to a day' }, DAYS.map((day) =>
+      h('button', {
+        'aria-label': day.id === today ? `${day.name}, today` : day.name,
+        className: day.id === today ? 'today' : '',
+        onclick: () => smoothScroll($(`day-${day.id}`)),
+      }, day.name.slice(0, 3)))),
+    h('div', { className: 'tray' }, DAYS.map((day) =>
+      h('section', { className: `day${day.id === today ? ' today' : ''}`, id: `day-${day.id}`, 'aria-labelledby': `name-${day.id}` },
+        h('h3', { id: `name-${day.id}` }, day.name, day.id === today && h('span', null, 'Today')),
+        SLOTS.map((slot) => {
+          const meal = mealById(state.plan[day.id][slot.id]);
+          const key = `${day.id}-${slot.id}`;
+          if (!meal) {
+            return h('button', { className: 'well empty', 'data-key': key, onclick: () => openPicker(day, slot) },
+              h('span', { className: 'slot' }, slot.name), h('span', { className: 'meal-name' }, 'Add a meal'));
+          }
+          return h('button', { className: 'well', 'data-key': key, onclick: () => openMeal(day, slot, meal) },
+            cube(meal.uses),
+            h('span', { className: 'meal-text' }, h('span', { className: 'slot' }, slot.name), h('span', { className: 'meal-name' }, meal.name), mealTags(meal)));
+        })))),
+  ];
+}
+
+function installHint() {
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let closed = false;
+  try { closed = localStorage.getItem(HINT) === '1'; } catch { /* show it */ }
+  if (installed || closed || !matchMedia('(pointer: coarse)').matches) return null;
+  return h('aside', { className: 'hint' },
+    h('p', null, h('strong', null, 'Add this to your home screen before you start.'), ' The installed app can keep its own separate data, and works offline.'),
+    h('p', null, 'iPhone: in Safari, tap Share, then Add to Home Screen. Android: in Chrome, open the menu, then Add to Home screen.'),
+    h('button', { onclick: () => { try { localStorage.setItem(HINT, '1'); } catch { /* nothing to save to */ } render(); } }, 'Hide this'));
+}
+
+// ---------- Fridge ----------
+
+function openAddToWeek(meal) {
+  const slots = SLOTS.filter((slot) => meal.slots.includes(slot.id));
+  openDialog(`Add to week: ${meal.name}`,
+    h('p', { className: 'note' }, 'Pick a slot. Choosing one that’s already filled replaces its meal.'),
+    h('div', { className: 'slot-list' }, DAYS.map((day) => slots.map((slot) => {
+      const current = mealById(state.plan[day.id][slot.id]);
+      return h('button', { onclick: () => setMeal(day.id, slot.id, meal.id, `${meal.name} added to ${day.name}`) },
+        h('strong', null, `${day.name} ${slot.name.toLowerCase()}`), h('span', null, current ? `Replaces ${current.name}` : 'Empty'));
+    }))));
+}
+
+function fridgeScreen() {
+  const suggestions = suggestMeals(state.fridge, state.allergens);
+  const groups = [
+    ['Ready to make', suggestions.filter((s) => s.missing.length === 0)],
+    ['Missing one or two things', suggestions.filter((s) => s.missing.length > 0)],
+  ].filter(([, items]) => items.length);
+
+  return [
+    h('div', { className: 'screen-head' },
+      h('h2', null, 'What’s in my fridge'),
+      h('div', { className: 'actions' }, h('button', {
+        'data-key': 'untick', disabled: !state.fridge.length,
+        onclick: () => update((s) => { s.fridge = []; }, 'Everything unticked'),
+      }, 'Untick all'))),
+    state.fridge.length > 0 && h('div', { className: 'jump' },
+      h('button', { className: 'today', 'data-key': 'ideas', onclick: () => smoothScroll($('ideas')) },
+        suggestions.length ? `See ${suggestions.length} meal ${suggestions.length === 1 ? 'idea' : 'ideas'} and safe shapes` : 'See safe shapes')),
+    h('div', { className: 'split' },
+      h('div', null, AISLES.map((aisle) => h('fieldset', { className: 'aisle' },
+        h('legend', null, aisle),
+        h('div', { className: 'ticks' }, Object.entries(INGREDIENTS).filter(([, item]) => item.aisle === aisle).map(([id, item]) =>
+          h('label', { className: 'tick', color: item.color },
+            h('input', {
+              type: 'checkbox', checked: state.fridge.includes(id), 'data-key': `have-${id}`,
+              onchange: (e) => update((s) => { s.fridge = e.target.checked ? [...s.fridge, id] : s.fridge.filter((f) => f !== id); }),
+            }), h('span', null, item.name))))))),
+      h('div', { id: 'ideas' },
+        state.fridge.length > 0 && h('section', null,
+          h('h3', null, 'Safe shape for what you’ve ticked'),
+          h('ul', { className: 'prep' }, state.fridge.map((id) =>
+            h('li', { color: INGREDIENTS[id].color }, h('strong', null, INGREDIENTS[id].name), h('span', null, INGREDIENTS[id].prep))))),
+        groups.map(([title, items]) => h('section', null,
+          h('h3', null, title),
+          h('ul', { className: 'meal-list' }, items.map(({ meal, missing }) => h('li', { className: 'suggestion' },
+            cube(meal.uses),
+            h('div', { className: 'meal-text' },
+              h('span', { className: 'meal-name' }, meal.name),
+              missing.length > 0 && h('span', { className: 'missing' }, `You need: ${missing.map((id) => INGREDIENTS[id].name).join('; ')}`),
+              mealTags(meal),
+              h('div', { className: 'actions' },
+                h('button', { className: 'primary', 'data-key': `add-${meal.id}`, 'aria-label': `Add ${meal.name} to week`, onclick: () => openAddToWeek(meal) }, 'Add to week'),
+                h('button', { 'data-key': `how-${meal.id}`, 'aria-label': `How to make ${meal.name}`, onclick: () => openDialog(meal.name, mealDetails(meal)) }, 'How to make it')))))))),
+        !groups.length && h('p', { className: 'empty-note' }, state.fridge.length
+          ? 'No meals within two ingredients yet. Tick a few more things.'
+          : 'Tick what you have to see meals you can make and how to cut each food safely.'))),
+  ];
+}
+
+// ---------- Allergens ----------
+
+function allergenCard({ id, name }) {
+  const today = localDay();
+  const entry = state.allergens[id];
+  const status = allergenStatus(entry, today);
+  const planned = plannedMeals(state.plan).filter((p) => p.meal.allergens.includes(id));
+  const setStatus = (value, label) => update((s) => { s.allergens[id].status = value; }, `${name}: ${label.toLowerCase()}`);
+  const meals = MEALS.filter((m) => m.allergens.includes(id));
+
+  let message = null;
+  if (status.kind === 'due') message = status.days === null ? 'Add the date you last gave it' : `Due a repeat. Last given ${daysAgo(status.days)}`;
+  if (status.kind === 'ok') message = `Last given ${daysAgo(status.days)}. Due again in ${REPEAT_DAYS - status.days} ${REPEAT_DAYS - status.days === 1 ? 'day' : 'days'}`;
+
+  return h('li', { className: `allergen ${status.kind}` },
+    h('h4', null, name),
+    message && h('p', { className: 'due-text' }, message),
+    entry.status === 'cleared' && h('div', { className: 'given' },
+      h('button', {
+        className: 'primary', 'data-key': `given-${id}`, 'aria-label': `${name} given today`,
+        onclick: () => update((s) => { s.allergens[id].lastGiven = today; }, `${name} given today`),
+      }, 'Given today'),
+      h('label', null, 'Last given ', h('input', {
+        type: 'date', max: today, value: entry.lastGiven ?? '', 'data-key': `date-${id}`,
+        onchange: (e) => {
+          const { value } = e.target;
+          if (isDay(value) && value <= today) update((s) => { s.allergens[id].lastGiven = value; });
+          else if (value) { toast('Pick today or an earlier date.'); render(); }
+        },
+      }))),
+    entry.status !== 'new' && h('p', { className: 'note' }, planned.length
+      ? `In this week’s plan: ${planned.map((p) => `${p.day.name} ${p.slot.name.toLowerCase()}`).join(', ')}.`
+      : 'Not in this week’s plan.'),
+    h('div', { className: 'choice', role: 'radiogroup', 'aria-label': `${name} status` },
+      [['new', 'Not introduced'], ['cleared', 'Cleared'], ['avoid', 'Avoid']].map(([value, label]) =>
+        h('label', null, h('input', {
+          type: 'radio', name: `status-${id}`, checked: entry.status === value, 'data-key': `${value}-${id}`,
+          onchange: () => setStatus(value, label),
+        }), h('span', null, label)))),
+    entry.status !== 'avoid' && h('details', { className: 'meals-with' },
+      h('summary', null, `${mealCount(meals.length)} with ${listNames([id])}`),
+      h('ul', null, meals.map((meal) => {
+        const others = meal.allergens.filter((a) => a !== id);
+        return h('li', null, h('button', { className: 'link', onclick: () => openAddToWeek(meal) }, meal.name), others.length > 0 && ` (also ${listNames(others)})`);
+      }))));
+}
+
+function allergensScreen() {
+  const today = localDay();
+  const byKind = (kind) => ALLERGENS.filter((a) => allergenStatus(state.allergens[a.id], today).kind === kind);
+  const sections = [['Due a repeat', 'due'], ['Cleared', 'ok'], ['Not introduced yet', 'new'], ['Avoid', 'avoid']];
+  return [
+    h('div', { className: 'screen-head' }, h('h2', null, 'Allergen maintenance')),
+    h('p', { className: 'note' }, 'Mark an allergen as cleared once your baby has eaten it without a reaction. The NHS says to keep offering tolerated allergens as part of the usual diet, but doesn’t set how often. The weekly repeat is this planner’s own target.'),
+    sections.map(([title, kind]) => {
+      const items = byKind(kind);
+      return items.length > 0 && h('section', null,
+        h('h3', null, title),
+        kind === 'new' && h('p', { className: 'note' }, 'Offer one at a time, in a very small amount. Meals containing these stay labelled and aren’t used to fill your week.'),
+        h('ul', { className: 'allergens' }, items.map(allergenCard)));
+    }),
+  ];
+}
+
+// ---------- Freezer ----------
+
+function batchColor(name) {
+  const lower = name.toLowerCase();
+  const match = Object.values(INGREDIENTS)
+    .map((item) => ({ color: item.color, at: lower.indexOf(item.name.toLowerCase().split(/[,(]/)[0].replace(/^(red|frozen|firm|white|plain full-fat) /, '').trim().replace(/s$/, '')) }))
+    .filter((m) => m.at >= 0)
+    .sort((a, b) => a.at - b.at)[0];
+  return match?.color ?? '#7F8FC4';
+}
+
+function freezerScreen() {
+  const today = localDay();
+  const batches = [...state.stash].sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
+  const total = batches.reduce((sum, b) => sum + b.count, 0);
+  const problem = h('p', { className: 'problem', role: 'alert', id: 'batch-problem' });
+  const name = h('input', { type: 'text', id: 'batch-name', maxLength: 60, list: 'batch-ideas', autocomplete: 'off', placeholder: 'Carrot and lentil', 'aria-describedby': 'batch-problem' });
+  const count = h('input', { type: 'number', id: 'batch-count', min: '1', max: '999', inputMode: 'numeric', value: '8' });
+  const date = h('input', { type: 'date', id: 'batch-date', max: today, value: today });
+
+  const add = (event) => {
+    event.preventDefault();
+    const batch = { name: name.value.trim(), count: Number(count.value), date: date.value };
+    const reason = batchProblem(batch) ?? (batch.count < 1 ? 'Enter at least 1 cube.' : null) ?? (batch.date > today ? 'Pick today or an earlier date.' : null);
+    problem.textContent = reason ?? '';
+    if (reason) return;
+    update((s) => { s.stash.push({ id: Math.max(0, ...s.stash.map((b) => b.id)) + 1, ...batch }); }, `${batch.name} added`);
+  };
+
+  const change = (id, by) => update((s) => {
+    const batch = s.stash.find((b) => b.id === id);
+    batch.count = Math.min(999, Math.max(0, batch.count + by));
+  });
+  const remove = (batch) => {
+    if (batch.count > 0 && !confirm(`Remove ${batch.name}? It still has ${batch.count} left.`)) return;
+    update((s) => { s.stash = s.stash.filter((b) => b.id !== batch.id); }, `${batch.name} removed`);
+  };
+
+  return [
+    h('div', { className: 'screen-head' }, h('h2', null, 'Freezer stash'), h('p', { className: 'total' }, `${total} ${total === 1 ? 'cube' : 'cubes'}`)),
+    h('form', { className: 'add-batch', onsubmit: add, noValidate: true },
+      h('div', { className: 'field wide' }, h('label', { htmlFor: 'batch-name' }, 'What did you make?'), name),
+      h('datalist', { id: 'batch-ideas' }, MEALS.filter((m) => m.method.includes('Freezes well')).map((m) => h('option', { value: m.name }))),
+      h('div', { className: 'field' }, h('label', { htmlFor: 'batch-count' }, 'Cubes'), count),
+      h('div', { className: 'field' }, h('label', { htmlFor: 'batch-date' }, 'Made on'), date),
+      h('button', { type: 'submit', className: 'primary', 'data-key': 'add-batch' }, 'Add batch'),
+      problem),
+    batches.length === 0 && h('p', { className: 'empty-note' }, 'No cubes yet. Add your first batch above.'),
+    h('ul', { className: 'batches' }, batches.map((batch) => {
+      const shown = Math.min(batch.count, 24);
+      const cells = Math.max(8, Math.ceil(shown / 8) * 8);
+      return h('li', { className: 'batch', color: batchColor(batch.name) },
+        h('div', { className: 'batch-text' },
+          h('h3', null, batch.name),
+          h('p', null, `Made ${niceDate(batch.date)}, ${daysAgo(daysSince(batch.date, today))}`)),
+        h('div', { className: 'cube-tray', 'aria-hidden': 'true' }, Array.from({ length: cells }, (_, i) => h('i', { className: i < shown ? 'full' : '' }))),
+        h('div', { className: 'counter' },
+          h('button', { 'data-key': `minus-${batch.id}`, 'aria-label': `Use one cube of ${batch.name}`, disabled: batch.count === 0, onclick: () => change(batch.id, -1) }, '−'),
+          h('output', { 'aria-label': `${batch.count} cubes of ${batch.name}` }, String(batch.count)),
+          h('button', { 'data-key': `plus-${batch.id}`, 'aria-label': `Add one cube of ${batch.name}`, disabled: batch.count === 999, onclick: () => change(batch.id, 1) }, '+'),
+          h('button', { className: 'link', 'aria-label': `Remove ${batch.name}`, onclick: () => remove(batch) }, 'Remove')));
+    })),
+    h('section', { className: 'rules' },
+      h('h3', null, 'Freezing and reheating'),
+      h('ul', null,
+        h('li', null, 'Cool food within 1 to 2 hours, then freeze it. Cool rice within 1 hour.'),
+        h('li', null, 'Defrost in the fridge or on the microwave’s defrost setting, never at room temperature. Use within 24 hours.'),
+        h('li', null, 'Reheat once only, until steaming hot. Stir, let it cool and check the temperature.'),
+        h('li', null, 'Throw away anything left in the bowl.'),
+        h('li', null, 'Oldest batches are listed first. The NHS weaning pages don’t give a freezer time limit, so check your freezer’s guidance.')),
+      h('p', { className: 'links' }, h('a', { href: 'https://www.nhs.uk/best-start-in-life/baby/weaning/safe-weaning/storing-and-reheating-food/', target: '_blank', rel: 'noopener' }, 'NHS storing and reheating baby food'))),
+  ];
+}
+
+// ---------- Shopping ----------
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = h('textarea', { value: text, className: 'offscreen' });
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    area.remove();
+    return copied;
+  }
+}
+
+/** Phones get the share sheet where it accepts the file; everything else downloads. */
+async function saveFile(filename, text, type) {
+  const file = new File([text], filename, { type });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return;
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const link = h('a', { href: url, download: filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(URL.revokeObjectURL, 10000, url);
+}
+
+function shoppingScreen() {
+  const groups = shoppingList(state.plan, state.fridge);
+  const markdown = shoppingMarkdown(groups);
+  const planned = plannedMeals(state.plan).length;
+  return [
+    h('div', { className: 'screen-head' },
+      h('h2', null, 'Shopping list'),
+      groups.length > 0 && h('div', { className: 'actions' },
+        h('button', { className: 'primary', 'data-key': 'copy', onclick: async () => toast(await copyText(markdown) ? 'Shopping list copied' : 'Copying was blocked. Use Save as file instead.') }, 'Copy list'),
+        h('button', { 'data-key': 'save-list', onclick: () => saveFile(`shopping-list-${localDay()}.md`, markdown, 'text/markdown') }, 'Save as file'))),
+    h('p', { className: 'note' }, 'Everything this week’s meals need, minus what’s ticked in Fridge. Copies as a markdown checklist.'),
+    groups.length === 0 && h('p', { className: 'empty-note' }, planned ? 'You have everything for this week’s meals.' : 'Your week is empty. Add some meals in Week and the list appears here.'),
+    h('div', { className: 'shop' }, groups.map(({ aisle, items }) => h('section', null,
+      h('h3', null, aisle),
+      h('ul', null, items.map((item) => h('li', { color: INGREDIENTS[item.id].color }, h('span', null, item.name), h('span', { className: 'count' }, mealCount(item.meals)))))))),
+  ];
+}
+
+// ---------- Backup ----------
+
+function openBackup() {
+  const problem = h('p', { className: 'problem', role: 'alert' });
+  const input = h('input', {
+    type: 'file', accept: 'application/json,.json', id: 'restore-file',
+    onchange: async () => {
+      const [file] = input.files;
+      if (!file) return;
+      problem.textContent = '';
+      try {
+        let raw;
+        try { raw = JSON.parse(await file.text()); } catch { /* parseState reports it */ }
+        const restored = parseState(raw);
+        if (confirm('Replace everything in this planner with the backup?')) {
+          dialog.close();
+          update(() => { state = restored; }, 'Backup restored');
+        }
+      } catch (error) {
+        problem.textContent = `${error.message} Nothing was changed.`;
+      }
+      input.value = '';
+    },
+  });
+  openDialog('Backup',
+    h('p', null, 'Everything you enter stays on this device only. Save a backup now and then, and before you change phones.'),
+    h('div', { className: 'actions' }, h('button', { className: 'primary', onclick: () => saveFile(`meal-planner-backup-${localDay()}.json`, JSON.stringify(state, null, 2), 'application/json') }, 'Save a backup')),
+    h('div', { className: 'field' }, h('label', { htmlFor: 'restore-file' }, 'Restore from a backup file'), input),
+    problem);
+}
+
+// ---------- Rendering and startup ----------
+
+const SCREENS = { week: weekScreen, fridge: fridgeScreen, allergens: allergensScreen, freezer: freezerScreen, shopping: shoppingScreen };
+const screenId = () => (Object.hasOwn(SCREENS, location.hash.slice(1)) ? location.hash.slice(1) : 'week');
+
+function render() {
+  const focused = document.activeElement?.dataset?.key;
+  const screen = screenId();
+  main.className = screen;
+  main.replaceChildren(...SCREENS[screen]().flat(Infinity).filter(Boolean));
+  if (focused) main.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+
+  const due = ALLERGENS.filter((a) => allergenStatus(state.allergens[a.id], localDay()).kind === 'due').length;
+  for (const tab of document.querySelectorAll('.tabs a')) {
+    const id = tab.hash.slice(1);
+    if (id === screen) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+    if (id === 'allergens') tab.replaceChildren('Allergens', ...(due ? [h('b', { 'aria-label': `, ${due} due` }, String(due))] : []));
+  }
+}
+
+window.addEventListener('hashchange', () => {
+  if (dialog.open) dialog.close();
+  render();
+  scrollTo(0, 0);
+  main.focus({ preventScroll: true });
+});
+// The installed app can stay open overnight, so refresh "today" and due dates on return.
+let renderedDay = localDay();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && localDay() !== renderedDay) {
+    renderedDay = localDay();
+    render();
+  }
+});
+// Keep a second open tab in step instead of letting it overwrite newer data.
+window.addEventListener('storage', (event) => {
+  if (event.key !== STORE || !event.newValue) return;
+  try { state = parseState(JSON.parse(event.newValue)); render(); } catch { /* keep what we have */ }
+});
+$('open-backup').addEventListener('click', openBackup);
+$('dialog-close').addEventListener('click', () => dialog.close());
+dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+
+render();
+navigator.storage?.persist?.().catch(() => {});
+navigator.serviceWorker?.register('sw.js').catch(() => {});
