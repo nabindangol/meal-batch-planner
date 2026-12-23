@@ -16,7 +16,7 @@ There is no linter. The tests cover `data.js` and `logic.js` only; check `app.js
 
 ## Deployment
 
-GitHub Pages serves the root of `main` at https://nabindangol.github.io/meal-batch-planner/, so **pushing to `main` publishes the site**. The repo is public: keep personal details out of files and commits, and keep the repo-local no-reply git email.
+GitHub Pages serves the root of `main` at https://nabindangol.github.io/meal-batch-planner/, so **pushing to `main` publishes the site**. The repo is public: keep personal details, including anything about the baby or family, out of files and commits, and keep the repo-local no-reply git email.
 
 ## Architecture
 
@@ -29,11 +29,15 @@ Data flows one way: `data.js` (food data) → `logic.js` (pure functions, no DOM
 
 The app must import `MEALS` or `mealById` from `logic.js`, never `RAW_MEALS`.
 
-**Ingredients are the source of truth for meals.** Allergen (a string, or an array such as lito mix's soya and gluten), iron, oily fish, extra-water reason, colour, aisle and prep advice live on `INGREDIENTS`; `logic.js` derives each meal's values from its `uses` list. A meal's `method` must not mention a food that isn't in `uses`, or its allergens go unlabelled. A keyword test catches this for tracked allergens; extend its word lists when adding foods.
+The rules match whole words, including Nepali and Hindi names (`maha`, `chaku`, `achar`, `sukuti`). Phrases like "no added salt" and safe nut forms are stripped first, and anything ambiguous stays blocked. When changing a rule, add cases to both the "block" and "allow" tests. Ingredient `prep` and allergen `note` text is not scanned, because it has to name the foods it warns about.
+
+**Ingredients are the source of truth for meals.** Allergen (a string, or an array such as lito mix's soya and gluten), iron, oily fish, extra-water reason, colour, aisle and prep advice live on `INGREDIENTS`; `logic.js` derives each meal's values from its `uses` list. A meal's `method` must not mention a food that isn't in `uses`, or its allergens go unlabelled. A keyword test catches this for tracked allergens; extend its word lists when adding foods. The extra-water label comes from an ingredient's `water` value (`'fibre'` or `'dry'`), and finger-food meals with meat or fish also count as dry.
 
 Other constraints on the data, enforced by tests: no beef, pork, lamb or turkey (buffalo and chicken are the meats), every ingredient used by at least one meal, and every allergen with a meal containing only that allergen so it can be introduced alone. Methods containing the phrase "Freezes well" supply the freezer name suggestions.
 
 **State** is one versioned object, `{ version, plan, fridge, allergens, stash }`, held in `app.js` and changed only through `update()`, which mutates, saves and re-renders. `parseState()` validates it on load, on restore and when another tab changes it. Meal and ingredient ids are stored in users' data: renaming one drops it from their plan or fridge. Mark any new entry in `ALLERGENS` with `addedLater: true`, or existing saved data fails validation. Never default a missing older allergen: that could silently lose an "avoid".
+
+**Filling the week** (`fillPlan()`) only touches empty slots and uses only meals whose allergens are all cleared. It puts an iron-rich meal in every day, works in every cleared allergen each week, and caps oily fish at `MAX_OILY_FISH`. Meals picked by hand can go over that cap, so the Week screen shows a warning instead.
 
 **Rendering** replaces the whole current screen on each change. Give interactive elements a stable `data-key`, which is how `render()` restores focus. Build DOM with the `h()` helper, which adds children as text; don't use `innerHTML`, since batch names and backups are user input. The CSP in `index.html` blocks inline scripts, inline style attributes and all third-party resources, so colours are set through the `--c` custom property.
 
