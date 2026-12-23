@@ -1,7 +1,7 @@
 import { AISLES, ALLERGENS, DAYS, INGREDIENTS, RAW_MEALS, SLOTS } from './data.js';
 
-export const REPEAT_DAYS = 7;
-export const MAX_OILY_FISH = 2;
+export const REPEAT_DAYS = 7; // BSACI/BDA parent leaflet: "at least once per week"
+export const MAX_OILY_FISH = 2; // a week; the NHS limit for girls
 
 // ---------- Safety rules ----------
 
@@ -20,9 +20,9 @@ const SAFE_NUT_FORMS = [
 ];
 
 const RULES = [
-  { why: 'Honey isn’t safe before 12 months because of the risk of infant botulism.', test: /\bhoney(?!\s?dew)/i },
-  { why: 'Babies shouldn’t have added salt or salty foods.', test: /\b(?:salt(?:y|ed)?|stock (?:cube|pot|powder)s?|stockpots?|bouillon|gravy|soya? sauce|fish sauce|miso|marmite|ketchup|bacon|ham|sausages?|crisps)\b/i },
-  { why: 'Babies shouldn’t have added sugar or sweeteners.', test: /\b(?:sugar(?:s|y|ed)?(?!\s?snap)|syrup|treacle|molasses|agave|sweeteners?|jam|chocolate|caramel|condensed milk)\b/i },
+  { why: 'Honey isn’t safe before 12 months because of the risk of infant botulism.', test: /\b(?:honey(?!\s?dew)|(?:maha|shahad)\b)/i },
+  { why: 'Babies shouldn’t have added salt or salty foods.', test: /\b(?:salt(?:y|ed)?|stock (?:cube|pot|powder)s?|stockpots?|bouillon|gravy|soya? sauce|fish sauce|miso|marmite|ketchup|bacon|ham|sausages?|crisps|pickles?|achar|papad|sukuti)\b/i },
+  { why: 'Babies shouldn’t have added sugar or sweeteners.', test: /\b(?:sugar(?:s|y|ed)?(?!\s?snap)|syrup|treacle|molasses|agave|sweeteners?|jaggery|gur|sakk?har|chini|mishri|chaku|jam|chocolate|caramel|condensed milk)\b/i },
   { why: 'Nuts must be finely ground or a smooth butter, because whole and chopped nuts can cause choking.', test: new RegExp(`\\b(?:${NUT})\\b`, 'i') },
   { why: 'Nut butter must be smooth, because crunchy ones contain pieces of nut.', test: new RegExp(`\\b(?:crunchy|chunky)\\s+(?:${NUT})\\s+butter\\b`, 'i'), raw: true },
   { why: 'The NHS advises against this food for babies.', test: /\b(?:shark|swordfish|marlin|brie|camembert|roquefort|unpasteurised|popcorn|marshmallows?|rice (?:milk|drinks?))\b/i },
@@ -37,12 +37,22 @@ export function unsafeReasons(text) {
 
 export const mealText = (meal) => [meal.name, meal.method, ...meal.uses.map((id) => INGREDIENTS[id].name)].join('. ');
 
+const contains = (meal, allergen) => meal.uses.some((id) => [].concat(INGREDIENTS[id].allergen ?? []).includes(allergen));
+
+/** Why to offer extra sips of water: 'fibre' and/or 'dry'. Empty for soft, wet meals. */
+function extraWater(meal) {
+  const items = meal.uses.map((id) => INGREDIENTS[id]);
+  const bakedFinger = meal.texture === 'finger' && items.some((item) => item.aisle === 'Meat and fish');
+  return ['fibre', 'dry'].filter((why) => items.some((item) => item.water === why) || (why === 'dry' && bakedFinger));
+}
+
 /** The only meal list the app uses: anything that breaks a rule never gets in. */
 export const MEALS = RAW_MEALS.filter((meal) => unsafeReasons(mealText(meal)).length === 0).map((meal) => ({
   ...meal,
   iron: meal.uses.some((id) => INGREDIENTS[id].iron),
   oily: meal.uses.some((id) => INGREDIENTS[id].oily),
-  allergens: ALLERGENS.map((a) => a.id).filter((a) => meal.uses.some((id) => INGREDIENTS[id].allergen === a)),
+  water: extraWater(meal),
+  allergens: ALLERGENS.map((a) => a.id).filter((a) => contains(meal, a)),
 }));
 
 const MEALS_BY_ID = new Map(MEALS.map((meal) => [meal.id, meal]));
@@ -110,8 +120,9 @@ export function parseState(raw) {
   }
 
   const allergens = {};
-  for (const { id } of ALLERGENS) {
-    const entry = raw.allergens[id];
+  for (const { id, addedLater } of ALLERGENS) {
+    // Only a known newer allergen may be missing. Defaulting any other would quietly lose an "avoid".
+    const entry = raw.allergens[id] ?? (addedLater ? { status: 'new', lastGiven: null } : null);
     if (!isObject(entry) || !['new', 'cleared', 'avoid'].includes(entry.status)) throw bad();
     if (entry.lastGiven !== null && !isDay(entry.lastGiven)) throw bad();
     allergens[id] = { status: entry.status, lastGiven: entry.lastGiven };

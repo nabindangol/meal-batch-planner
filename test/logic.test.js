@@ -22,9 +22,9 @@ test('every built-in meal passes the safety rules and is well formed', () => {
   }
 });
 
-test('no beef or pork anywhere', () => {
+test('no beef, pork, lamb or turkey anywhere', () => {
   const everything = [...MEALS.map(mealText), ...Object.values(INGREDIENTS).map((i) => `${i.name} ${i.prep}`)].join(' ');
-  assert.doesNotMatch(everything, /\b(beef|veal|pork|ham|bacon|gammon|sausages?|chorizo|gelatine?|lard)\b/i);
+  assert.doesNotMatch(everything, /\b(beef|veal|lamb|mutton|turkey|pork|ham|bacon|gammon|sausages?|chorizo|gelatine?|lard)\b/i);
 });
 
 test('every ingredient has prep advice, an aisle, a colour and a meal', () => {
@@ -33,12 +33,35 @@ test('every ingredient has prep advice, an aisle, a colour and a meal', () => {
     assert.ok(AISLES.includes(item.aisle), id);
     assert.match(item.color, /^#[0-9A-F]{6}$/, id);
     assert.ok(MEALS.some((m) => m.uses.includes(id)), `${id} is in no meal`);
-    if (item.allergen) assert.ok(ALLERGENS.some((a) => a.id === item.allergen), id);
+    for (const allergen of [].concat(item.allergen ?? [])) assert.ok(ALLERGENS.some((a) => a.id === allergen), id);
   }
 });
 
 test('each allergen has a meal containing only that allergen, so it can be tried alone', () => {
   for (const { id } of ALLERGENS) assert.ok(MEALS.some((m) => m.allergens.length === 1 && m.allergens[0] === id), id);
+});
+
+test('an allergen named in a meal is always labelled', () => {
+  const words = {
+    milk: /\b(milk|yoghurt|dahi|cheddar|cheese|paneer|ghee)\b/i, egg: /\b(eggs?|eggy|omelette)\b/i,
+    gluten: /\b(wheat|oats|bread|toast|pasta|couscous|roti|semolina)\b/i, peanut: /\bpeanut/i, treenut: /\b(almonds?|cashews?|walnuts?)\b/i,
+    sesame: /\b(tahini|sesame|til)\b/i, soya: /\b(tofu|soya)\b/i, fish: /\b(fish|fishcakes|salmon|cod|sardines?)\b/i,
+    shellfish: /\bprawns?\b/i, mustard: /\bmustard\b/i,
+  };
+  assert.deepEqual(Object.keys(words).sort(), ALLERGENS.map((a) => a.id).sort());
+  for (const meal of MEALS) {
+    const text = mealText(meal).replace('leaves out the usual soya and wheat', '');
+    for (const [id, pattern] of Object.entries(words)) assert.equal(pattern.test(text), meal.allergens.includes(id), `${meal.name}: ${id}`);
+  }
+  assert.deepEqual(mealById('lito-traditional').allergens, ['gluten', 'soya']);
+  assert.deepEqual(mealById('lito-chickpea').allergens, []);
+});
+
+test('fibre-rich, thick or dry meals ask for extra water; soft wet ones do not', () => {
+  assert.deepEqual(mealById('lentil-dal').water, ['fibre']);
+  assert.deepEqual(mealById('buffalo-fingers').water, ['dry']);
+  assert.deepEqual(mealById('chickpea-tahini').water, ['fibre', 'dry']);
+  assert.deepEqual(mealById('chicken-courgette').water, []);
 });
 
 test('rules block unsafe food', () => {
@@ -47,6 +70,7 @@ test('rules block unsafe food', () => {
     'crunchy peanut butter', 'almond butter with whole almonds', 'Lamb with salt', 'salted butter', 'Sea salt mash',
     'stock cube soup', 'soy sauce tofu', 'brown sugar oats', 'sugary oats', 'maple syrup pancakes', 'strawberry jam',
     'no added sugar, honey', 'swordfish mash', 'Rice milk porridge', 'HONEY',
+    'Lito with chaku', 'jaggery mash', 'aloo achar', 'buffalo sukuti',
   ]) assert.notDeepEqual(unsafeReasons(text), [], text);
 });
 
@@ -55,6 +79,7 @@ test('rules allow safe food with similar words', () => {
     'unsalted butter mash', 'Butternut squash', 'honeydew melon', 'honey dew melon', 'sugar snap peas', 'coconut dal',
     'smooth peanut butter porridge', 'ground almonds', 'Lamb mash, no added salt', 'no added salt or sugar',
     'sugar-free puree', 'nutmeg squash', 'nut-free flapjack', 'chestnut mushroom mash', 'butter beans', 'hamster shapes',
+    'Buffalo keema', 'Chicken jaulo', 'Burger-shaped patties',
   ]) assert.deepEqual(unsafeReasons(text), [], text);
 });
 
@@ -175,4 +200,26 @@ test('bad backups are rejected; unknown meals and ingredients are dropped', () =
   assert.equal(parsed.plan.mon.breakfast, null, 'a dinner was accepted as breakfast');
   assert.deepEqual(parsed.fridge, ['carrot']);
   assert.equal(Object.keys(parsed.plan).length * SLOTS.length, 21);
+});
+
+test('data saved before mustard was tracked, or with removed foods, still loads', () => {
+  const old = JSON.parse(JSON.stringify(newState()));
+  delete old.allergens.mustard;
+  old.allergens.fish = { status: 'avoid', lastGiven: null };
+  old.allergens.egg = { status: 'cleared', lastGiven: TODAY };
+  old.plan.wed.dinner = 'lamb-carrot-pea';
+  old.plan.thu.dinner = 'lentil-dal';
+  old.fridge = ['turkey', 'carrot'];
+  old.stash = [{ id: 1, name: 'Carrot mash', count: 8, date: TODAY }];
+  const parsed = parseState(old);
+  assert.deepEqual(parsed.allergens.mustard, { status: 'new', lastGiven: null });
+  assert.equal(parsed.allergens.fish.status, 'avoid');
+  assert.deepEqual(parsed.allergens.egg, old.allergens.egg);
+  assert.equal(parsed.plan.wed.dinner, null);
+  assert.equal(parsed.plan.thu.dinner, 'lentil-dal');
+  assert.deepEqual(parsed.fridge, ['carrot']);
+  assert.deepEqual(parsed.stash, old.stash);
+
+  delete old.allergens.fish;
+  assert.throws(() => parseState(old), /backup/, 'losing any other allergen must not pass as "not introduced"');
 });

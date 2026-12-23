@@ -29,11 +29,11 @@ Data flows one way: `data.js` (food data) → `logic.js` (pure functions, no DOM
 
 The app must import `MEALS` or `mealById` from `logic.js`, never `RAW_MEALS`.
 
-**Ingredients are the source of truth for meals.** Allergen, iron, oily fish, colour, aisle and prep advice live on `INGREDIENTS`; `logic.js` derives each meal's values from its `uses` list. If a meal's `method` mentions a food that isn't in `uses`, its allergens go unlabelled, and no test catches that.
+**Ingredients are the source of truth for meals.** Allergen (a string, or an array such as lito mix's soya and gluten), iron, oily fish, extra-water reason, colour, aisle and prep advice live on `INGREDIENTS`; `logic.js` derives each meal's values from its `uses` list. A meal's `method` must not mention a food that isn't in `uses`, or its allergens go unlabelled. A keyword test catches this for tracked allergens; extend its word lists when adding foods.
 
-Other constraints on the data, enforced by tests: no beef or pork, every ingredient used by at least one meal, and every allergen with a meal containing only that allergen so it can be introduced alone. Methods containing the phrase "Freezes well" supply the freezer name suggestions.
+Other constraints on the data, enforced by tests: no beef, pork, lamb or turkey (buffalo and chicken are the meats), every ingredient used by at least one meal, and every allergen with a meal containing only that allergen so it can be introduced alone. Methods containing the phrase "Freezes well" supply the freezer name suggestions.
 
-**State** is one versioned object, `{ version, plan, fridge, allergens, stash }`, held in `app.js` and changed only through `update()`, which mutates, saves and re-renders. `parseState()` validates it on load, on restore and when another tab changes it. Meal and ingredient ids are stored in users' data: renaming one drops it from their plan or fridge. Adding an allergen to `ALLERGENS` makes existing saved data fail validation, so handle its absence in `parseState()` at the same time.
+**State** is one versioned object, `{ version, plan, fridge, allergens, stash }`, held in `app.js` and changed only through `update()`, which mutates, saves and re-renders. `parseState()` validates it on load, on restore and when another tab changes it. Meal and ingredient ids are stored in users' data: renaming one drops it from their plan or fridge. Mark any new entry in `ALLERGENS` with `addedLater: true`, or existing saved data fails validation. Never default a missing older allergen: that could silently lose an "avoid".
 
 **Rendering** replaces the whole current screen on each change. Give interactive elements a stable `data-key`, which is how `render()` restores focus. Build DOM with the `h()` helper, which adds children as text; don't use `innerHTML`, since batch names and backups are user input. The CSP in `index.html` blocks inline scripts, inline style attributes and all third-party resources, so colours are set through the `--c` custom property.
 
@@ -45,4 +45,8 @@ Other constraints on the data, enforced by tests: no beef or pork, every ingredi
 
 ## Content
 
-Safety and prep wording follows the NHS weaning pages linked in `index.html`; check them before changing it. The app states plainly where a figure is not from the NHS: the 7-day allergen repeat is the planner's own target, and no freezer time limit is given. Keep that distinction.
+The menu leans on Nepali home cooking (dal bhat, jaulo, lito, keema). Safety and prep wording follows the NHS pages linked in the app; check them before changing it. The app states plainly where advice comes from somewhere else, and that distinction must stay:
+- The 7-day allergen repeat and the weekly egg and peanut amounts come from the BSACI/BDA parent leaflet ("at least once per week"), not the NHS.
+- The "Extra sips of water" label is the planner's own suggestion. The NHS says to offer sips with meals and gives no amount, so don't add one.
+- The oily fish limit of 2 a week is the NHS limit for girls.
+- No freezer time limit is given, because the NHS weaning pages don't state one.

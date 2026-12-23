@@ -162,6 +162,11 @@ main > section { display: grid; gap: 10px; margin-top: 10px; }
 .hint { display: grid; gap: 6px; justify-items: start; padding: 14px 16px; border-radius: 14px; background: var(--carrot); }
 .hint button { margin-top: 4px; }
 
+.guide { padding: 10px 14px; border-radius: 12px; background: var(--ice); }
+.guide summary { min-height: 28px; color: var(--blueberry); font-size: 1.05rem; font-weight: 600; cursor: pointer; }
+.guide ul { display: grid; gap: 8px; max-width: 75ch; margin-top: 10px; padding-left: 18px; list-style: disc; }
+.warning { padding: 12px 14px; border-radius: 12px; background: var(--carrot); font-weight: 600; }
+
 /* ---------- Cubes and tags ---------- */
 
 .cube {
@@ -178,8 +183,9 @@ main > section { display: grid; gap: 10px; margin-top: 10px; }
 .cube.n3 i:first-child { grid-column: 1 / -1; }
 
 .tags { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.85rem; line-height: 1.3; color: var(--ink-soft); }
-.tag.iron, .tag.fresh, .tag.avoid { padding: 1px 7px; border-radius: 6px; color: var(--ink); }
+.tag.iron, .tag.water, .tag.fresh, .tag.avoid { padding: 1px 7px; border-radius: 6px; color: var(--ink); }
 .tag.iron { background: var(--pea); }
+.tag.water { background: #bfe0f2; }
 .tag.fresh { background: var(--carrot); }
 .tag.avoid { background: var(--beet); color: #fff; }
 

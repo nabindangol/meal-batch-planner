@@ -1,6 +1,6 @@
 import { AISLES, ALLERGENS, DAYS, INGREDIENTS, SLOTS } from './data.js';
 import {
-  MEALS, REPEAT_DAYS, allergenStatus, allergensWith, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay,
+  MAX_OILY_FISH, MEALS, REPEAT_DAYS, allergenStatus, allergensWith, batchProblem, daysSince, emptyPlan, fillPlan, isDay, localDay,
   mealById, mealCount, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals,
 } from './logic.js';
 
@@ -90,6 +90,7 @@ function mealTags(meal) {
   return h('span', { className: 'tags' },
     h('span', { className: 'tag' }, TEXTURE[meal.texture]),
     meal.iron && h('span', { className: 'tag iron' }, 'Iron-rich'),
+    meal.water.length > 0 && h('span', { className: 'tag water' }, 'Extra sips of water'),
     cleared.length > 0 && h('span', { className: 'tag' }, `Contains ${listNames(cleared)}`),
     fresh.length > 0 && h('span', { className: 'tag fresh' }, `Not introduced yet: ${listNames(fresh)}`),
     avoid.length > 0 && h('span', { className: 'tag avoid' }, `Avoid: ${listNames(avoid)}`));
@@ -107,10 +108,15 @@ function setMeal(dayId, slotId, mealId, message) {
   update((s) => { s.plan[dayId][slotId] = mealId; }, message);
 }
 
+const WATER_WHY = { fibre: 'high in fibre', dry: 'thick or dry' };
+
 function mealDetails(meal) {
   return [
     mealTags(meal),
     h('p', null, meal.method),
+    h('h3', null, 'Water with this meal'),
+    h('p', null, 'Offer sips of water from an open cup or a free-flow cup.', meal.water.length > 0 &&
+      ` This meal is ${meal.water.map((why) => WATER_WHY[why]).join(' and ')}, so offer a few extra sips during and after it. Let your baby decide how much to drink.`),
     h('h3', null, 'Safe prep'),
     h('ul', { className: 'prep' }, meal.uses.map((id) =>
       h('li', { color: INGREDIENTS[id].color }, h('strong', null, INGREDIENTS[id].name), h('span', null, INGREDIENTS[id].prep)))),
@@ -142,9 +148,28 @@ function openPicker(day, slot) {
     fresh.length > 0 && list(fresh));
 }
 
+function waterGuide() {
+  const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  return h('details', { className: 'guide' },
+    h('summary', null, 'How much water does my baby need?'),
+    h('ul', null,
+      h('li', null, 'Offer sips of water with every meal, from an open cup or a free-flow cup without a valve.'),
+      h('li', null, 'Breast milk or formula stays the main drink until 12 months. Water shouldn’t replace a milk feed.'),
+      h('li', null, 'The NHS doesn’t give an amount, so let your baby decide. The “Extra sips of water” label is this planner’s own suggestion for meals that are high in fibre, thick or dry.'),
+      h('li', null, 'In hot weather, or with diarrhoea or vomiting, offer milk feeds more often and small extra sips of water. Never make formula weaker.'),
+      h('li', null, 'From 6 months, UK tap water doesn’t need boiling. Anywhere the tap water isn’t safe to drink, boil it and let it cool first.'),
+      h('li', null, 'No juice, squash, tea or sweetened water.'),
+      h('li', null, h('strong', null, 'Fewer wet nappies, few or no tears, a sunken soft spot, or unusual drowsiness can mean dehydration. Call 111 or your GP urgently. Call 999 if your baby is hard to wake, breathing fast or struggling to breathe, or has blue, grey or blotchy skin or lips.'))),
+    h('p', { className: 'links' },
+      link('https://www.nhs.uk/baby/weaning-and-feeding/drinks-and-cups-for-babies-and-young-children/', 'NHS drinks and cups'),
+      link('https://www.nhs.uk/conditions/dehydration/', 'NHS dehydration')));
+}
+
 function weekScreen() {
   const today = todayId();
-  const filled = plannedMeals(state.plan).length;
+  const planned = plannedMeals(state.plan);
+  const filled = planned.length;
+  const oily = planned.filter((p) => p.meal.oily).length;
   return [
     installHint(),
     h('div', { className: 'screen-head' },
@@ -159,6 +184,8 @@ function weekScreen() {
           onclick: () => confirm('Clear all the meals in this week?') && update((s) => { s.plan = emptyPlan(); }, 'Week cleared'),
         }, 'Clear week'))),
     h('p', { className: 'note' }, 'At 7 months, babies move gradually towards 3 meals a day, so leave slots empty if yours isn’t there yet. Filling uses only allergens you’ve marked as cleared.'),
+    oily > MAX_OILY_FISH && h('p', { className: 'warning', role: 'status' }, `This week has ${oily} meals with salmon or sardines. The NHS limit for oily fish is ${MAX_OILY_FISH} portions a week for girls, so swap one out.`),
+    waterGuide(),
     h('div', { className: 'jump', role: 'group', 'aria-label': 'Jump to a day' }, DAYS.map((day) =>
       h('button', {
         'aria-label': day.id === today ? `${day.name}, today` : day.name,
@@ -256,7 +283,7 @@ function fridgeScreen() {
 
 // ---------- Allergens ----------
 
-function allergenCard({ id, name }) {
+function allergenCard({ id, name, note }) {
   const today = localDay();
   const entry = state.allergens[id];
   const status = allergenStatus(entry, today);
@@ -271,6 +298,7 @@ function allergenCard({ id, name }) {
   return h('li', { className: `allergen ${status.kind}` },
     h('h4', null, name),
     message && h('p', { className: 'due-text' }, message),
+    note && h('p', { className: 'note' }, note),
     entry.status === 'cleared' && h('div', { className: 'given' },
       h('button', {
         className: 'primary', 'data-key': `given-${id}`, 'aria-label': `${name} given today`,
@@ -307,7 +335,17 @@ function allergensScreen() {
   const sections = [['Due a repeat', 'due'], ['Cleared', 'ok'], ['Not introduced yet', 'new'], ['Avoid', 'avoid']];
   return [
     h('div', { className: 'screen-head' }, h('h2', null, 'Allergen maintenance')),
-    h('p', { className: 'note' }, 'Mark an allergen as cleared once your baby has eaten it without a reaction. The NHS says to keep offering tolerated allergens as part of the usual diet, but doesn’t set how often. The weekly repeat is this planner’s own target.'),
+    h('p', { className: 'note' }, 'Mark an allergen as cleared once your baby has eaten it without a reaction. The NHS says to keep offering it as part of the usual diet. UK allergy specialists (BSACI and the British Dietetic Association) suggest at least once a week, which is what this tracks.'),
+    h('details', { className: 'guide' },
+      h('summary', null, 'Trying a new food, and spotting a reaction'),
+      h('ul', null,
+        h('li', null, h('strong', null, 'If your baby has eczema or already has a food allergy, talk to your GP or health visitor before giving egg or peanut.')),
+        h('li', null, 'Pick a day when your baby is well. Try one new food at a time, never two on the same day. Start with a very small amount and build up over a few days.'),
+        h('li', null, 'Lentils, chickpeas, peas and other dals aren’t tracked here, but some babies react to them. Try each new one on its own too.'),
+        h('li', null, 'Most quick reactions start within 30 minutes: swollen lips, face or eyes, raised itchy bumps, tummy pain or vomiting. Stop the food and call 111 for advice.'),
+        h('li', null, 'Redness can be harder to see on brown skin, so look for swelling and feel for raised bumps. Check lips, tongue, palms and soles for a blue, grey or pale colour.'),
+        h('li', null, h('strong', null, 'Call 999 for a swollen tongue, a hoarse cry, a persistent cough, noisy or difficult breathing, or a baby who is pale, floppy or won’t wake.'))),
+      h('p', { className: 'links' }, h('a', { href: 'https://www.bsaci.org/resources/resources/early-feeding-guidelines/', target: '_blank', rel: 'noopener' }, 'BSACI early feeding guidance'))),
     sections.map(([title, kind]) => {
       const items = byKind(kind);
       return items.length > 0 && h('section', null,
@@ -323,7 +361,10 @@ function allergensScreen() {
 function batchColor(name) {
   const lower = name.toLowerCase();
   const match = Object.values(INGREDIENTS)
-    .map((item) => ({ color: item.color, at: lower.indexOf(item.name.toLowerCase().split(/[,(]/)[0].replace(/^(red|frozen|firm|white|plain full-fat) /, '').trim().replace(/s$/, '')) }))
+    .flatMap((item) => item.name.toLowerCase().split(/[,(]/)[0].split(' or ').map((part) => ({
+      color: item.color,
+      at: lower.indexOf(part.replace(/^(red|frozen|firm|white|plain full-fat|plain unsalted|split) /, '').trim().replace(/( mince| thighs|s)$/, '')),
+    })))
     .filter((m) => m.at >= 0)
     .sort((a, b) => a.at - b.at)[0];
   return match?.color ?? '#7F8FC4';
