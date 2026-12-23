@@ -39,6 +39,8 @@ export const mealText = (meal) => [meal.name, meal.method, ...meal.uses.map((id)
 
 export const foodAllergens = (id) => [].concat(INGREDIENTS[id].allergen ?? []);
 const contains = (foods, allergen) => foods.some((id) => foodAllergens(id).includes(allergen));
+/** Every tracked allergen in a list of foods, in the order of `ALLERGENS`. */
+export const allergensIn = (foods) => ALLERGENS.map((a) => a.id).filter((a) => contains(foods, a));
 
 /** Why to offer extra sips of water: 'fibre' and/or 'dry'. Empty for soft, wet meals. */
 function extraWater(meal) {
@@ -63,7 +65,7 @@ export const MEALS = RAW_MEALS.filter((meal) => unsafeReasons(mealText(meal)).le
   water: extraWater(meal),
   benefits: benefits(meal),
   goodFor: [...new Set(benefits(meal).map((b) => NUTRIENTS[b.nutrient].goodFor).filter(Boolean))],
-  allergens: ALLERGENS.map((a) => a.id).filter((a) => contains(meal.uses, a)),
+  allergens: allergensIn(meal.uses),
 }));
 
 const MEALS_BY_ID = new Map(MEALS.map((meal) => [meal.id, meal]));
@@ -209,6 +211,24 @@ export function foodHistory({ log, triedBefore }) {
     }
   }
   return history;
+}
+
+/**
+ * The last 7 days, today included: `firsts` are foods eaten for the first time,
+ * `favourites` the foods in the most loved meals. Rolling rather than Monday to
+ * Sunday, so it isn't empty every Monday. Foods to avoid are left out of both.
+ */
+export function recentTastes({ log, triedBefore, allergens }, today) {
+  const isRecent = (entry) => daysSince(entry.date, today) < 7;
+  const before = foodHistory({ log: log.filter((entry) => !isRecent(entry)), triedBefore });
+  const recent = [...foodHistory({ log: log.filter(isRecent), triedBefore: [] })]
+    .filter(([id]) => foodAllergens(id).every((a) => allergens[a].status !== 'avoid'));
+  return {
+    from: dayFrom(dayNumber(today) - 6),
+    to: today,
+    firsts: recent.filter(([id, food]) => food.eaten && !before.get(id)?.eaten).map(([id]) => id),
+    favourites: recent.filter(([, food]) => food.loved).sort((a, b) => b[1].loved - a[1].loved).slice(0, 3).map(([id]) => id),
+  };
 }
 
 /** Dates of logged meals where the allergen was eaten, oldest first. */

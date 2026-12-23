@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RAW_MEALS, RECIPE_SOURCES, SLOTS } from '../data.js';
 import {
-  MAX_OILY_FISH, MEALS, allergenStatus, allergensNow, batchProblem, datesEaten, daysSince, emptyPlan, fillPlan, foodHistory, isDay,
-  localDay, logMeal, mealById, mealText, newState, parseState, plannedMeals, shoppingList, shoppingMarkdown, suggestMeals,
+  MAX_OILY_FISH, MEALS, allergenStatus, allergensIn, allergensNow, batchProblem, datesEaten, daysSince, emptyPlan, fillPlan, foodHistory, isDay,
+  localDay, logMeal, mealById, mealText, newState, parseState, plannedMeals, recentTastes, shoppingList, shoppingMarkdown, suggestMeals,
   unsafeReasons, weekDate,
 } from '../logic.js';
 
@@ -343,4 +343,38 @@ test('the meal log survives a round trip; unknown foods are dropped and damage i
     { log: [entry(TODAY, 'lunch', ['carrot'], 'hated')] },
     { log: [entry(TODAY, 'lunch', 'carrot', 'some')] },
   ]) assert.throws(() => parseState({ ...state, ...damage }), /backup|damaged/, JSON.stringify(damage));
+});
+
+test('allergens are found in any list of foods, not only planned meals', () => {
+  assert.deepEqual(allergensIn(['banana', 'avocado']), []);
+  assert.deepEqual(allergensIn(['litoMix', 'egg', 'yoghurt', 'cheddar']), ['milk', 'egg', 'gluten', 'soya']);
+});
+
+test('first tastes cover the last 7 days and only foods never eaten before', () => {
+  const log = [
+    entry('2026-12-16', 'lunch', ['carrot'], 'loved'), // 7 days ago, so too old
+    entry('2026-12-17', 'lunch', ['peas', 'carrot'], 'some'), // 6 days ago
+    entry('2026-12-16', 'dinner', ['broccoli', 'spinach'], 'no'),
+    entry('2026-12-20', 'dinner', ['broccoli'], 'some'), // refused before, eaten now
+    entry('2026-12-21', 'dinner', ['pear'], 'no'),
+    entry(TODAY, 'breakfast', ['mango', 'banana'], 'some'),
+  ];
+  const { from, to, firsts, favourites } = recentTastes({ log, triedBefore: ['mango'], allergens: allergens() }, TODAY);
+  assert.deepEqual([from, to], ['2026-12-17', TODAY]);
+  assert.deepEqual(firsts, ['peas', 'broccoli', 'banana']);
+  assert.deepEqual(favourites, [], 'nothing was loved in these 7 days');
+});
+
+test('favourites are the most loved foods, three at most, without foods to avoid', () => {
+  const log = [
+    entry('2026-12-20', 'lunch', ['carrot', 'egg'], 'loved'),
+    entry('2026-12-21', 'lunch', ['peas', 'egg'], 'loved'),
+    entry('2026-12-22', 'lunch', ['peas', 'egg', 'mango'], 'loved'),
+    entry('2026-12-22', 'dinner', ['peas', 'mango', 'pear'], 'loved'),
+  ];
+  const saved = allergens({ egg: { status: 'avoid', lastGiven: null } });
+  const { firsts, favourites } = recentTastes({ log, triedBefore: [], allergens: saved }, TODAY);
+  assert.deepEqual(favourites, ['peas', 'mango', 'carrot']);
+  assert.deepEqual(firsts, ['carrot', 'peas', 'mango', 'pear']);
+  assert.deepEqual(recentTastes({ log: [], triedBefore: ['peas'], allergens: saved }, TODAY), { from: '2026-12-17', to: TODAY, firsts: [], favourites: [] });
 });

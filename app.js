@@ -1,8 +1,8 @@
 import { AISLES, ALLERGENS, DAYS, INGREDIENTS, NUTRIENTS, RECIPE_SOURCES, SLOTS } from './data.js';
 import {
-  MAX_OILY_FISH, MEALS, REPEAT_DAYS, WENT, allergenStatus, allergensNow, allergensWith, batchProblem, datesEaten, daysSince, emptyPlan,
-  fillPlan, foodAllergens, foodHistory, isDay, localDay, logMeal, mealById, mealCount, newState, parseState, plannedMeals, shoppingList,
-  shoppingMarkdown, suggestMeals, weekDate,
+  MAX_OILY_FISH, MEALS, REPEAT_DAYS, WENT, allergenStatus, allergensIn, allergensNow, allergensWith, batchProblem, datesEaten, daysSince,
+  emptyPlan, fillPlan, foodAllergens, foodHistory, isDay, localDay, logMeal, mealById, mealCount, newState, parseState, plannedMeals,
+  recentTastes, shoppingList, shoppingMarkdown, suggestMeals, weekDate,
 } from './logic.js';
 
 // Prefixed because every site under the same github.io address shares localStorage.
@@ -24,7 +24,8 @@ const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' },
 const niceDate = (day) => new Date(`${day}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const daysAgo = (n) => (n === 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`);
 const smoothScroll = (el) => el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-const todayId = () => DAYS[(new Date().getDay() + 6) % 7].id;
+const weekday = (date) => DAYS[(date.getDay() + 6) % 7];
+const todayId = () => weekday(new Date()).id;
 
 // ---------- Small DOM helper. Text is always added as text, never as HTML. ----------
 
@@ -188,16 +189,19 @@ function mealDetails(meal) {
 const triedCount = (history) => [...history.values()].filter((food) => food.eaten).length;
 const triedText = (history) => `${triedCount(history)} of ${Object.keys(INGREDIENTS).length} foods tried`;
 const loggedAt = (date, slot) => state.log.find((entry) => entry.date === date && entry.slot === slot.id) ?? null;
-/** How this meal went. Null if the slot isn't logged, or was logged with a different meal. */
+const sameFoods = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
+/** How this meal went. Null if the slot isn't logged, or was logged with other foods. */
 function howItWent(date, slot, meal) {
   const entry = loggedAt(date, slot);
-  return entry && entry.foods.join() === meal.uses.join() ? entry.went : null;
+  return entry && sameFoods(entry.foods, meal.uses) ? entry.went : null;
 }
 
-function saveWent(date, slot, meal, went) {
+/** `foods` are what was eaten, planned or not. A null `went` removes the slot's entry. */
+function saveWent(date, slot, foods, went) {
   const before = foodHistory(state);
-  const log = logMeal(state.log, { date, slot: slot.id, foods: meal.uses, went });
-  const firsts = went && went !== 'no' ? meal.uses.filter((id) => !before.get(id)?.eaten) : [];
+  const log = logMeal(state.log, { date, slot: slot.id, foods, went });
+  // Eating a food to avoid isn't something to celebrate. The slot shows a warning instead.
+  const firsts = went && went !== 'no' && !foods.some(isAvoided) ? foods.filter((id) => !before.get(id)?.eaten) : [];
   let message = `${slot.name} logged`;
   if (!went) message = `${slot.name} log removed`;
   else if (went === 'no') message = 'Logged. It may take 10 tries or more to get used to a new food.';
@@ -211,19 +215,47 @@ function openReactionGuide() {
   window.addEventListener('hashchange', () => { main.querySelector('.guide').open = true; }, { once: true });
 }
 
-/** One tap logs a meal. Tapping the same answer again undoes it. */
+function wentButtons(slot, current, onPick) {
+  return h('div', { className: 'choice', role: 'group', 'aria-label': `How ${slot.name.toLowerCase()} went` }, WENT.map((went) =>
+    h('button', { 'aria-pressed': String(went === current), 'data-key': `${went}-${slot.id}`, onclick: () => onPick(went) }, WENT_NAMES[went])));
+}
+
+/** Log foods that weren't planned, or change what a slot has logged. */
+function openOther(date, slot) {
+  const entry = loggedAt(date, slot);
+  let foods = entry?.foods ?? [];
+  const problem = h('p', { className: 'problem', role: 'alert' });
+  openDialog(`${weekday(new Date(`${date}T12:00`)).name} ${slot.name.toLowerCase()}`,
+    h('p', { className: 'note' }, 'Tick what your baby had, then tap how it went.', entry && ' This replaces what’s logged now.'),
+    foodTicks(foods, 'other', (id, on) => { foods = withTick(foods, id, on); problem.textContent = ''; }),
+    h('div', { className: 'log-bar' },
+      problem,
+      wentButtons(slot, entry?.went, (went) => {
+        if (foods.length) saveWent(date, slot, foods, went);
+        else problem.textContent = 'Tick at least one food.';
+      }),
+      entry && h('button', { className: 'link', onclick: () => saveWent(date, slot, foods, null) }, 'Remove this log')));
+}
+
+/** One tap logs the planned meal, and tapping the same answer again undoes it. `meal` is null for an empty slot. */
 function logChoice(date, slot, meal) {
   const entry = loggedAt(date, slot);
-  const current = howItWent(date, slot, meal);
-  const uncleared = current && current !== 'no' ? meal.allergens.filter((id) => state.allergens[id].status !== 'cleared') : [];
+  const current = meal && howItWent(date, slot, meal);
+  const other = entry && !current;
+  const eaten = entry && entry.went !== 'no' ? allergensIn(entry.foods) : [];
+  const warn = (status, why) => {
+    const ids = eaten.filter((id) => state.allergens[id].status === status);
+    return ids.length > 0 && h('p', { className: 'note' }, `Contains ${listNames(ids)}, which you ${why}. `, h('a', { href: '#allergens', onclick: openReactionGuide }, 'How to spot a reaction'));
+  };
   return [
-    h('div', { className: 'choice', role: 'group', 'aria-label': `How ${slot.name.toLowerCase()} went` }, WENT.map((went) =>
-      h('button', {
-        'aria-pressed': String(went === current), 'data-key': `${went}-${slot.id}`,
-        onclick: () => saveWent(date, slot, meal, went === current ? null : went),
-      }, WENT_NAMES[went]))),
-    entry && !current && h('p', { className: 'note' }, `Already logged for this ${slot.name.toLowerCase()}: ${listFoods(entry.foods)} (${WENT_NAMES[entry.went].toLowerCase()}). Logging this meal replaces that.`),
-    uncleared.length > 0 && h('p', { className: 'note' }, `Contains ${listNames(uncleared)}, which you haven’t marked as cleared. `, h('a', { href: '#allergens', onclick: openReactionGuide }, 'How to spot a reaction')),
+    meal && wentButtons(slot, current, (went) => saveWent(date, slot, meal.uses, went === current ? null : went)),
+    other && h('p', { className: 'note' }, `Logged: ${listFoods(entry.foods)} (${WENT_NAMES[entry.went].toLowerCase()}).`, meal && ' Tapping an answer above logs the planned meal instead.'),
+    warn('avoid', 'marked as one to avoid'),
+    warn('new', 'haven’t marked as cleared'),
+    h('button', {
+      className: 'link', 'data-key': `other-${slot.id}`, 'aria-label': `${other ? 'Change what was logged' : 'Ate something else'} for ${slot.name.toLowerCase()}`,
+      onclick: () => openOther(date, slot),
+    }, other ? 'Change what was logged' : 'Ate something else'),
   ];
 }
 
@@ -243,7 +275,7 @@ function todayCard() {
             h('span', { className: 'slot' }, slot.name),
             h('span', { className: 'meal-name' }, meal ? meal.name : 'Add a meal'),
             meal && h('span', { className: 'tags' }, allergenTags(meal)))),
-        meal && logChoice(today, slot, meal));
+        logChoice(today, slot, meal));
     }),
     h('p', { className: 'note' }, 'Tap how each meal went, or tap again to undo. Skipped meals don’t need logging.'));
 }
@@ -290,6 +322,97 @@ function openFood(id) {
     meals.length > 0 && mealButtons(meals, openAddToWeek));
 }
 
+// ---------- First tastes card ----------
+
+const CARD_FOODS = 9;
+
+/** Split text into lines that fit, breaking between words. Uses the font already set on `ctx`. */
+function wrapText(ctx, text, width) {
+  return text.split(' ').reduce((lines, word) => {
+    const longer = lines.length ? `${lines.at(-1)} ${word}` : word;
+    return lines.length && ctx.measureText(longer).width <= width ? [...lines.slice(0, -1), longer] : [...lines, word];
+  }, []);
+}
+
+/** Draws the card: a tray of cubes for new foods and one for favourites, whichever aren't empty. */
+function drawTastesCard({ from, to, firsts, favourites }) {
+  const WIDTH = 1080, EDGE = 54, COLUMN = (WIDTH - EDGE * 2) / 3, CUBE = 176, ROW = 312, PAD = 40, HEADING = 116, DATES = 70, MORE = 64, GAP = 28;
+  const css = getComputedStyle(document.documentElement);
+  const colour = (name) => css.getPropertyValue(name).trim();
+  const more = firsts.length - CARD_FOODS;
+  const sections = [
+    { title: 'First tastes', foods: firsts.slice(0, CARD_FOODS), more: more > 0 && `and ${more} more` },
+    { title: 'Loved most', foods: favourites },
+  ].filter(({ foods }) => foods.length).map((section) => ({ ...section, tray: PAD + Math.ceil(section.foods.length / 3) * ROW + (section.more ? MORE : 0) }));
+  const range = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).formatRange(new Date(`${from}T12:00`), new Date(`${to}T12:00`));
+
+  const canvas = h('canvas', {
+    className: 'taste-card', role: 'img', width: WIDTH, height: EDGE * 2 + DATES + (sections.length - 1) * GAP + sections.reduce((sum, { tray }) => sum + HEADING + tray, 0),
+    'aria-label': [range, firsts.length > 0 && `First tastes: ${listFoods(firsts)}`, favourites.length > 0 && `Loved most: ${listFoods(favourites)}`].filter(Boolean).join('. '),
+  });
+  const ctx = canvas.getContext('2d');
+  const write = (text, x, y, size, weight, fill, align) => {
+    Object.assign(ctx, { font: `${weight} ${size}px ${colour('--display')}`, fillStyle: fill, textAlign: align });
+    ctx.fillText(text, x, y);
+  };
+  const box = (x, y, width, height, radius, fill) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
+    ctx.fill();
+  };
+
+  ctx.fillStyle = colour('--frost');
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let y = EDGE;
+  sections.forEach(({ title, foods, more: rest, tray }, i) => {
+    write(title, EDGE, y + 76, i ? 64 : 92, 700, colour('--ink'), 'left');
+    y += HEADING;
+    if (!i) {
+      write(range, EDGE, y + 28, 40, 500, colour('--ink-soft'), 'left');
+      y += DATES;
+    }
+    box(EDGE, y, WIDTH - EDGE * 2, tray, 64, colour('--tray'));
+    foods.forEach((id, n) => {
+      const row = Math.floor(n / 3);
+      const inRow = Math.min(3, foods.length - row * 3); // a part-filled row sits in the middle
+      const x = WIDTH / 2 + ((n % 3) - (inRow - 1) / 2) * COLUMN;
+      const top = y + PAD + row * ROW;
+      box(x - CUBE / 2, top, CUBE, CUBE, CUBE * 0.24, 'rgb(23 48 60 / 0.18)');
+      box(x - CUBE / 2 + 3, top + 3, CUBE - 6, CUBE - 6, CUBE * 0.23, INGREDIENTS[id].color);
+      ctx.font = `600 36px ${colour('--display')}`;
+      wrapText(ctx, shortFood(id), COLUMN - 24).forEach((line, l) => write(line, x, top + CUBE + 46 + l * 40, 36, 600, colour('--ink'), 'center'));
+    });
+    if (rest) write(rest, WIDTH / 2, y + tray - 34, 40, 600, colour('--ink'), 'center');
+    y += tray + GAP;
+  });
+  return canvas;
+}
+
+async function openTastesCard(recent) {
+  await document.fonts.load('700 92px Gabarito').catch(() => { /* the system font will do */ });
+  const canvas = drawTastesCard(recent);
+  // Made before the button is there to tap, because phones only allow sharing straight after a tap.
+  const image = await new Promise((done) => { canvas.toBlob(done, 'image/png'); });
+  if (!image) {
+    toast('The card couldn’t be made. Please try again.');
+    return;
+  }
+  openDialog('First tastes card', canvas,
+    h('p', { className: 'note' }, 'This picture stays on your phone unless you share it.'),
+    h('div', { className: 'actions' }, h('button', { className: 'primary', onclick: () => saveFile(`first-tastes-${localDay()}.png`, image, 'image/png') }, 'Save or share')));
+}
+
+function recentSection() {
+  const recent = recentTastes(state, localDay());
+  const { firsts, favourites } = recent;
+  return firsts.length + favourites.length > 0 && h('section', null,
+    h('h3', null, 'Last 7 days'),
+    firsts.length > 0 && h('p', null, `First tastes: ${listFoods(firsts)}.`),
+    favourites.length > 0 && h('p', null, `Loved most: ${listFoods(favourites)}.`),
+    h('div', { className: 'actions' }, h('button', { 'data-key': 'card', onclick: () => openTastesCard(recent) }, 'Make a card')));
+}
+
 function foodsScreen() {
   const history = foodHistory(state);
   const again = [...history].filter(([id, food]) => food.lastWent === 'no' && !isAvoided(id)).sort((a, b) => a[1].last.localeCompare(b[1].last));
@@ -314,6 +437,7 @@ function foodsScreen() {
     h('div', { className: 'actions' },
       h('button', { className: 'primary', 'data-key': 'tried-before', onclick: openTriedBefore }, 'Add foods tried before'),
       h('button', { onclick: () => { location.hash = '#week'; } }, 'Back to week')),
+    recentSection(),
     again.length > 0 && h('section', null,
       h('h3', null, 'Worth offering again'),
       h('p', { className: 'note' }, 'Your baby wasn’t keen last time. The NHS says it may take 10 tries or more to get used to a new food.'),
@@ -407,9 +531,10 @@ function weekScreen() {
           }
           const date = weekDate(day.id, localDay());
           const went = date && howItWent(date, slot, meal);
+          const how = went ? WENT_NAMES[went].toLowerCase() : date && loggedAt(date, slot) && 'something else logged';
           return h('button', { className: 'well', 'data-key': key, onclick: () => openMeal(day, slot, meal) },
             cube(meal.uses),
-            h('span', { className: 'meal-text' }, h('span', { className: 'slot' }, went ? `${slot.name}: ${WENT_NAMES[went].toLowerCase()}` : slot.name), h('span', { className: 'meal-name' }, meal.name), mealTags(meal)));
+            h('span', { className: 'meal-text' }, h('span', { className: 'slot' }, how ? `${slot.name}: ${how}` : slot.name), h('span', { className: 'meal-name' }, meal.name), mealTags(meal)));
         })))),
   ];
 }
@@ -654,8 +779,8 @@ async function copyText(text) {
 }
 
 /** Phones get the share sheet where it accepts the file; everything else downloads. */
-async function saveFile(filename, text, type) {
-  const file = new File([text], filename, { type });
+async function saveFile(filename, content, type) {
+  const file = new File([content], filename, { type });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
