@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-7M Meal & Batch Planner: a phone-first, installable, offline web app for planning a 7-month-old's meals. Plain HTML, CSS and ES modules with no dependencies and no build step.
+Niva's Meal Planner: a phone-first, installable, offline web app for planning a 7-month-old's meals. Plain HTML, CSS and ES modules with no dependencies and no build step.
 
 ## Commands
 
@@ -16,7 +16,7 @@ There is no linter. The tests cover `data.js` and `logic.js` only; check `app.js
 
 ## Deployment
 
-GitHub Pages serves the root of `main` at https://nabindangol.github.io/meal-batch-planner/, so **pushing to `main` publishes the site**. The repo is public: keep personal details, including anything about the baby or family, out of files and commits, and keep the repo-local no-reply git email.
+GitHub Pages serves the root of `main` at https://nabindangol.github.io/meal-batch-planner/, so **pushing to `main` publishes the site**. The repo is public: keep personal details, including anything about the baby or family, out of files and commits (the app's name is the one agreed exception), and keep the repo-local no-reply git email.
 
 ## Architecture
 
